@@ -1,0 +1,124 @@
+name: Deploy
+
+# development -> staging, main -> production. Every deploy runs CI first.
+on:
+  push:
+    branches: [development, main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # Workload Identity Federation: no long-lived GCP keys
+
+env:
+  # GitHub repository (or environment) variables, not secrets:
+  #   GCP_PROJECT_ID, GCP_REGION, GAR_REPOSITORY (Artifact Registry repo name),
+  #   GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_SERVICE_ACCOUNT
+  # Optional: CLOUD_SQL_INSTANCE (project:region:name), VPC_CONNECTOR
+  DEPLOY_ENV: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build and push (${{ matrix.name }})
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: api, app: api, target: runner }
+          - { name: job-worker, app: job-worker, target: runner }
+          - { name: migrate, app: api, target: migrate }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - run: gcloud auth configure-docker "${{ vars.GCP_REGION }}-docker.pkg.dev" --quiet
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          build-args: APP=${{ matrix.app }}
+          push: true
+          tags: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.GAR_REPOSITORY }}/radius-${{ matrix.name }}:${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  migrate:
+    name: Apply database migrations
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Run prisma migrate deploy as a Cloud Run job
+        run: |
+          if ! ls -d prisma/migrations/*/ >/dev/null 2>&1; then
+            echo "No migrations in prisma/migrations yet; nothing to apply."
+            exit 0
+          fi
+          JOB="radius-migrate-${DEPLOY_ENV}"
+          IMAGE="${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.GAR_REPOSITORY }}/radius-migrate:${{ github.sha }}"
+          FLAGS=(--region "${{ vars.GCP_REGION }}" --image "$IMAGE" --max-retries 0 --task-timeout 600s
+                 --set-secrets "DATABASE_URL=radius-database-url-${DEPLOY_ENV}:latest")
+          if [ -n "${{ vars.CLOUD_SQL_INSTANCE }}" ]; then FLAGS+=(--set-cloudsql-instances "${{ vars.CLOUD_SQL_INSTANCE }}"); fi
+          if [ -n "${{ vars.VPC_CONNECTOR }}" ]; then FLAGS+=(--vpc-connector "${{ vars.VPC_CONNECTOR }}"); fi
+          gcloud run jobs deploy "$JOB" "${FLAGS[@]}"
+          gcloud run jobs execute "$JOB" --region "${{ vars.GCP_REGION }}" --wait
+
+  deploy:
+    name: Deploy ${{ matrix.name }}
+    needs: migrate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The API is public: portal, POS and mobile app call it.
+          - name: api
+            access: --allow-unauthenticated
+            extra: --min-instances 0
+          # The BullMQ consumer must keep its CPU between requests, so it
+          # needs always-allocated CPU and at least one instance. It listens
+          # on PORT only so Cloud Run sees it as healthy.
+          - name: job-worker
+            access: --no-allow-unauthenticated
+            extra: --no-cpu-throttling --min-instances 1 --max-instances 1
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Deploy to Cloud Run
+        run: |
+          SERVICE="radius-${{ matrix.name }}-${DEPLOY_ENV}"
+          IMAGE="${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.GAR_REPOSITORY }}/radius-${{ matrix.name }}:${{ github.sha }}"
+          # Secrets come from Secret Manager, one set per environment.
+          FLAGS=(--region "${{ vars.GCP_REGION }}" --image "$IMAGE" ${{ matrix.access }} ${{ matrix.extra }}
+                 --set-env-vars "NODE_ENV=production,DEPLOY_ENV=${DEPLOY_ENV}"
+                 --set-secrets "DATABASE_URL=radius-database-url-${DEPLOY_ENV}:latest")
+          if [ -n "${{ vars.CLOUD_SQL_INSTANCE }}" ]; then FLAGS+=(--set-cloudsql-instances "${{ vars.CLOUD_SQL_INSTANCE }}"); fi
+          if [ -n "${{ vars.VPC_CONNECTOR }}" ]; then FLAGS+=(--vpc-connector "${{ vars.VPC_CONNECTOR }}"); fi
+          gcloud run deploy "$SERVICE" "${FLAGS[@]}"
