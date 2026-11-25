@@ -183,10 +183,14 @@ export class PaymentService {
     repo: PaymentRepo,
     receiptId: string,
   ): Promise<{ receipt: PaymentReceiptRecord; reference: PaymentReference }> {
+    const first = await repo.getReceipt(receiptId);
+    if (!first) throw new PaymentError('receipt_not_found', 'Receipt not found.');
+    const reference = await repo.getReference(first.referenceId, true);
+    if (!reference) throw new PaymentError('reference_not_found', 'Reference not found.');
+    // Read the receipt again now that the reference is locked: another
+    // transaction may have decided it while we waited for the lock.
     const receipt = await repo.getReceipt(receiptId);
     if (!receipt) throw new PaymentError('receipt_not_found', 'Receipt not found.');
-    const reference = await repo.getReference(receipt.referenceId, true);
-    if (!reference) throw new PaymentError('reference_not_found', 'Reference not found.');
     return { receipt, reference };
   }
 

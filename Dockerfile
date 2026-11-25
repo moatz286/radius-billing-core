@@ -9,9 +9,17 @@ FROM node:${NODE_VERSION}-slim AS build
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-# Build only the API; job-worker and net-worker get their own images.
+# The generated Prisma client is not committed. prisma.config.ts needs a
+# DATABASE_URL to load; generating needs no real database.
+RUN DATABASE_URL=postgresql://build:build@localhost:5432/build npx prisma generate
+# One Dockerfile for every Nest app: --build-arg APP=api | job-worker | net-worker
 ARG APP=api
 RUN npx nest build ${APP}
+
+# Applies database migrations: `docker build --target migrate`, run as a Cloud
+# Run job. Needs the Prisma CLI, so it is built from the full install.
+FROM build AS migrate
+CMD ["npx", "prisma", "migrate", "deploy"]
 
 # Prune the already-installed tree instead of a second `npm ci --omit=dev`,
 # which re-resolves optional peers and can disagree with the lockfile.

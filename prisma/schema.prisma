@@ -1,15 +1,51 @@
-generator client { provider = "prisma-client-js" }
-datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+generator client {
+  provider     = "prisma-client"
+  output       = "../libs/database/src/generated"
+  moduleFormat = "esm"
 }
 
-enum Role { SUPER_ADMIN TENANT_ADMIN RESELLER }
-enum VoucherStatus { UNUSED ACTIVE EXPIRED DEPLETED DISABLED REFUNDED }
-enum TxType { TOPUP VOUCHER_SALE ONLINE_SALE REFUND ADJUSTMENT }
-enum TxStatus { PENDING SUCCEEDED FAILED REVERSED }
-enum BatchStatus { PENDING GENERATING READY FAILED }
-enum CallbackStatus { RECEIVED VERIFIED PROCESSED REJECTED }
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  SUPER_ADMIN
+  TENANT_ADMIN
+  RESELLER
+}
+enum VoucherStatus {
+  UNUSED
+  ACTIVE
+  EXPIRED
+  DEPLETED
+  DISABLED
+  REFUNDED
+}
+enum TxType {
+  TOPUP
+  VOUCHER_SALE
+  ONLINE_SALE
+  REFUND
+  ADJUSTMENT
+}
+enum TxStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  REVERSED
+}
+enum BatchStatus {
+  PENDING
+  GENERATING
+  READY
+  FAILED
+}
+enum CallbackStatus {
+  RECEIVED
+  VERIFIED
+  PROCESSED
+  REJECTED
+}
 
 model Tenant {
   id        String   @id @default(uuid()) @db.Uuid
@@ -239,35 +275,104 @@ model Radacct {
   @@map("radacct")
 }
 
-enum RefStatus { OPEN PAID EXPIRED CANCELLED }
-enum LineStatus { UNMATCHED SUGGESTED SETTLED IGNORED }
+// ---- Payments: manual receipt review + statement-screenshot auto-settle ----
+enum RefStatus {
+  OPEN
+  AWAITING_REVIEW
+  PAID
+  EXPIRED
+  CANCELLED
+}
+
+enum ReceiptDecision {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum LineStatus {
+  UNMATCHED
+  MATCHED
+  IGNORED
+}
+
+enum LineKind {
+  TRANSFER
+  FEE
+}
 
 model PaymentReference {
-  id              String    @id @default(uuid()) @db.Uuid
-  tenantId        String    @db.Uuid
-  transactionId   String    @unique @db.Uuid
-  code            String
-  amount          Decimal   @db.Decimal(14, 2)
-  purpose         TxType
-  status          RefStatus @default(OPEN)
-  expiresAt       DateTime
-  statementLineId String?   @unique @db.Uuid
-  createdAt       DateTime  @default(now())
+  id            String           @id @default(uuid()) @db.Uuid
+  tenantId      String           @db.Uuid
+  transactionId String           @unique @db.Uuid
+  code          String
+  amount        Decimal          @db.Decimal(14, 2)
+  purpose       TxType
+  status        RefStatus        @default(OPEN)
+  expiresAt     DateTime
+  createdAt     DateTime         @default(now())
+  receipts      PaymentReceipt[]
+
   @@unique([tenantId, code])
   @@index([tenantId, status, expiresAt])
 }
 
+// One uploaded Bankak receipt. Raw SQL adds two partial unique indexes:
+// (tenant_id, claimed_trx_id) and (sha256), both WHERE decision <> 'REJECTED',
+// so a rejected receipt can be corrected and uploaded again.
+model PaymentReceipt {
+  id           String           @id @default(uuid()) @db.Uuid
+  tenantId     String           @db.Uuid
+  referenceId  String           @db.Uuid
+  storageKey   String
+  mimeType     String
+  sizeBytes    Int
+  sha256       String
+  claimedTrxId String
+  parsed       Json
+  decision     ReceiptDecision  @default(PENDING)
+  rejectReason String?
+  reviewNotes  Json?
+  reviewedBy   String?
+  reviewedAt   DateTime?
+  uploadedAt   DateTime         @default(now())
+  reference    PaymentReference @relation(fields: [referenceId], references: [id])
+
+  @@index([tenantId, claimedTrxId])
+  @@index([referenceId])
+}
+
+// One line read from an uploaded BOK statement screenshot.
 model BankStatementLine {
-  id                   String     @id @default(uuid()) @db.Uuid
-  tenantId             String     @db.Uuid
-  importId             String     @db.Uuid
-  bankRef              String?
-  lineHash             String
-  bookedAt             DateTime
-  amount               Decimal    @db.Decimal(14, 2)
-  narrative            String
-  status               LineStatus @default(UNMATCHED)
-  suggestedReferenceId String?    @db.Uuid
-  createdAt            DateTime   @default(now())
+  id          String     @id @default(uuid()) @db.Uuid
+  tenantId    String     @db.Uuid
+  imageKey    String
+  postedOn    DateTime   @db.Date
+  amount      Decimal    @db.Decimal(14, 2) // signed: credit > 0, debit < 0
+  kind        LineKind   @default(TRANSFER)
+  trxId       String?
+  rawText     String
+  lineHash    String
+  status      LineStatus @default(UNMATCHED)
+  confirmedAt DateTime?  // set when an admin confirms the OCR reading
+  confirmedBy String?    @db.Uuid
+  receiptId   String?    @unique @db.Uuid
+  createdAt   DateTime   @default(now())
+
   @@unique([tenantId, lineHash])
+  @@index([tenantId, trxId])
+}
+
+model AuditLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String?  @db.Uuid
+  actor     String // user id, or 'system'
+  action    String
+  entity    String
+  entityId  String
+  meta      Json?
+  createdAt DateTime @default(now())
+
+  @@index([tenantId, createdAt])
+  @@index([entity, entityId])
 }
