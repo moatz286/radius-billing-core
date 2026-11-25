@@ -2,8 +2,8 @@
 
 **Decision:** an admin activates users who paid, by hand. When paying, the customer
 uploads a screenshot of the Bankak receipt. No bank-statement import or auto-matching
-in the first release; this supersedes the statement-matching flow in the blueprint
-(section 4.5), which stays a later option.
+in the first release. Auto-settle comes from statement screenshots (below); the
+blueprint (section 4.5) has the full design.
 
 ## Flow
 1. Customer picks a plan -> API creates a `PENDING` Transaction + payment reference
@@ -46,3 +46,20 @@ Unique `claimedTrxId` and the `sha256` stop the same receipt being reused.
 ## Open questions
 - Should the customer also see a "wrong transfer / refund" path?
 - Reseller top-ups: same receipt flow, or admin-credited only?
+
+## Auto-settle from statement screenshots
+A TENANT_ADMIN uploads screenshots of the BOK account's *View Statement* screen
+(Bankak app). Each line has a date (no time), a signed amount and a description like
+`Funds Transfer - MB #20540662887,Transfe`; the `#` number is the receipt's Trx. ID.
+
+1. Upload images -> vision model extracts lines (date, signed amount, description, Trx. ID).
+2. Admin confirms/corrects the parsed lines. Unconfirmed lines are never matched.
+3. De-duplicate overlapping screenshots by hash(date, signed amount, Trx. ID).
+4. Match credit (+) lines only: same Trx. ID as the receipt's `claimedTrxId`, exact
+   amount, date between reference creation and expiry (day precision, no time).
+5. Settle in the same DB transaction as manual approval, flagged auto-settled.
+   No match -> stays in the manual queue.
+
+Debits, Charges and Stamp Duty lines (they repeat the Trx. ID) are kept for
+reconciliation, never matched. Switch on per tenant with `autoSettleExactMatches`.
+Never commit real statement or receipt screenshots.
