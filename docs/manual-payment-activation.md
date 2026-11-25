@@ -1,8 +1,7 @@
 # Manual payment activation (receipt upload)
 
 **Decision:** an admin activates users who paid, by hand. When paying, the customer
-uploads a screenshot of the Bankak receipt. No bank-statement import or auto-matching
-in the first release. Auto-settle comes from statement screenshots (below); the
+uploads a screenshot of the Bankak receipt. Auto-settle comes from statement screenshots (below); the
 blueprint (section 4.5) has the full design.
 
 ## Flow
