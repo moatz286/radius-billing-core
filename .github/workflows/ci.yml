@@ -49,6 +49,11 @@ jobs:
       - run: npm run lint
       - run: npx tsc --noEmit -p tsconfig.json
       - run: npm test
+      - name: Migrations match schema.prisma (no drift)
+        # The tests above applied every migration to this database.
+        run: npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
       - name: Build every app
         run: |
           npx nest build api

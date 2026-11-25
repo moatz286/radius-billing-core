@@ -98,6 +98,11 @@ model NasDevice {
   apiPort     Int     @default(8729)
   lastSeenAt  DateTime?
   isActive    Boolean @default(true)
+  // Columns of FreeRADIUS' stock nas table; client_query selects `server`.
+  ports       Int?
+  server      String?
+  community   String?
+  description String?
   @@index([tenantId])
   @@map("nas")
 }
@@ -153,11 +158,15 @@ model Voucher {
   @@index([resellerId, createdAt])
 }
 
-model VoucherUsage {                       // materialized counters, one row per voucher
-  username      String   @id
-  closedOctets  BigInt   @default(0)
-  closedSeconds Int      @default(0)
-  lastSessionAt DateTime?
+// Materialized counters, one row per voucher. FreeRADIUS' sqlcounter queries and
+// the radacct trigger read this table by its snake_case names.
+model VoucherUsage {
+  username      String    @id
+  closedOctets  BigInt    @default(0) @map("closed_octets")
+  closedSeconds Int       @default(0) @map("closed_seconds")
+  lastSessionAt DateTime? @map("last_session_at")
+
+  @@map("voucher_usage")
 }
 
 // Append-only ledger. amount is signed (credit +, debit -).
@@ -253,6 +262,9 @@ model Radpostauth {
   @@index([username, authdate])
   @@map("radpostauth")
 }
+// Read-only mirror. The real table is partitioned by month and created by
+// hand-written SQL in the first migration; prisma.config.ts lists it under
+// tables.external so Prisma never generates DDL for it.
 model Radacct {
   radacctid          BigInt   @default(autoincrement())
   acctsessionid      String

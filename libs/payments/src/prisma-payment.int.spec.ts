@@ -1,6 +1,5 @@
 import { execSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PrismaClient } from '@app/database';
@@ -29,30 +28,19 @@ describe.skipIf(!DB_URL)('payments on Postgres', () => {
   const NOW = new Date('2026-11-25T17:00:00Z');
 
   beforeAll(async () => {
-    // Throwaway database: build the schema, then the raw-SQL partial indexes.
-    execSync('npx prisma db push --accept-data-loss', {
+    // Throwaway database: apply the real migrations, so these tests also check
+    // the migration itself (partial indexes, ledger trigger, credit CHECK).
+    execSync('npx prisma migrate deploy', {
       env: { ...process.env, DATABASE_URL: DB_URL },
       stdio: 'pipe',
     });
     db = new PrismaClient({ adapter: new PrismaPg({ connectionString: DB_URL }) });
-    await db.$executeRawUnsafe('DROP INDEX IF EXISTS "PaymentReceipt_trx_live_key"');
-    await db.$executeRawUnsafe('DROP INDEX IF EXISTS "PaymentReceipt_sha256_live_key"');
-    for (const stmt of readFileSync(
-      new URL('../sql/payment-indexes.sql', import.meta.url),
-      'utf8',
-    )
-      .replace(/^--.*$/gm, '')
-      .split(';')
-      .map((s) => s.trim())
-      .filter(Boolean)) {
-      await db.$executeRawUnsafe(stmt);
-    }
     svc = new PaymentService(
       new PrismaPaymentUnitOfWork(db),
       createPrismaSettleEffect(),
       () => NOW,
     );
-  });
+  }, 120_000); // migrate deploy is slow on a cold start
 
   afterAll(async () => {
     await db?.$disconnect();
@@ -229,6 +217,57 @@ describe.skipIf(!DB_URL)('payments on Postgres', () => {
       await repo.getReference(w.referenceId, false),
     ]);
     expect(ref?.amountMinor).toBe(5000050);
+  });
+
+  describe('first migration: radacct, triggers and constraints', () => {
+    it('has monthly partitions around now plus a default partition', async () => {
+      const rows = await db.$queryRaw<{ relname: string }[]>`
+        SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+        WHERE i.inhparent = 'radacct'::regclass ORDER BY 1`;
+      const names = rows.map((r) => r.relname);
+      expect(names).toContain('radacct_default');
+      expect(names.filter((n) => /^radacct_p\d{6}$/.test(n)).length).toBeGreaterThanOrEqual(4);
+      const again = await db.$queryRaw<{ n: number }[]>`SELECT radacct_ensure_partitions(3) AS n`;
+      expect(again[0].n).toBe(0); // idempotent
+    });
+
+    it('routes accounting rows to a partition and counts a closed session once', async () => {
+      const user = `CODE${Date.now()}`;
+      await db.$executeRaw`DELETE FROM voucher_usage WHERE username = ${user}`;
+      await db.$executeRaw`
+        INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, acctstarttime)
+        VALUES ('s1', ${'u' + user}, ${user}, '10.200.1.2', now())`;
+      const [row] = await db.$queryRaw<{ part: string }[]>`
+        SELECT tableoid::regclass::text AS part FROM radacct WHERE username = ${user}`;
+      expect(row.part).toMatch(/^radacct_p\d{6}$/);
+      await db.$executeRaw`
+        UPDATE radacct SET acctstoptime = now(), acctinputoctets = 1000,
+          acctoutputoctets = 2000, acctsessiontime = 60 WHERE username = ${user}`;
+      const usage = await db.voucherUsage.findUniqueOrThrow({ where: { username: user } });
+      expect(Number(usage.closedOctets)).toBe(3000);
+      expect(usage.closedSeconds).toBe(60);
+    });
+
+    it('lets a PENDING ledger row settle once, then freezes it', async () => {
+      const w = await seed();
+      const ledger = (await db.paymentReference.findUniqueOrThrow({ where: { id: w.referenceId } })).transactionId;
+      await db.transaction.update({ where: { id: ledger }, data: { status: 'SUCCEEDED' } });
+      await expect(db.transaction.update({ where: { id: ledger }, data: { status: 'FAILED' } })).rejects.toThrow();
+      await expect(db.transaction.delete({ where: { id: ledger } })).rejects.toThrow();
+    });
+
+    it('rejects changing a ledger amount even while PENDING', async () => {
+      const w = await seed();
+      const ledger = (await db.paymentReference.findUniqueOrThrow({ where: { id: w.referenceId } })).transactionId;
+      await expect(db.transaction.update({ where: { id: ledger }, data: { amount: '1.00' } })).rejects.toThrow();
+    });
+
+    it('stops a reseller spending past the credit limit', async () => {
+      const w = await seed();
+      await expect(
+        db.reseller.update({ where: { id: w.resellerId }, data: { balance: '-1.00' } }),
+      ).rejects.toThrow();
+    });
   });
 
   describe('partial unique indexes', () => {

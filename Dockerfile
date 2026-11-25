@@ -19,6 +19,9 @@ RUN npx nest build ${APP}
 # Applies database migrations: `docker build --target migrate`, run as a Cloud
 # Run job. Needs the Prisma CLI, so it is built from the full install.
 FROM build AS migrate
+# Prisma's schema engine needs OpenSSL, which the slim base image lacks.
+RUN apt-get update -y && apt-get install -y --no-install-recommends openssl \
+    && rm -rf /var/lib/apt/lists/*
 CMD ["npx", "prisma", "migrate", "deploy"]
 
 # Prune the already-installed tree instead of a second `npm ci --omit=dev`,
