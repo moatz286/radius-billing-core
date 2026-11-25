@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
-
-/** One text line from OCR, with its vertical position (pixels from the top). */
-export interface OcrLine {
-  text: string;
-  top: number;
-}
+import {
+  DATE_RE,
+  normalizeDigits,
+  toIsoDate,
+  toMinor,
+  TRX_RE,
+  type OcrLine,
+} from './ocr-common.js';
 
 export type StatementLineKind = 'transfer' | 'fee';
 
@@ -38,47 +40,11 @@ export interface ParsedStatement {
   issues: StatementIssue[];
 }
 
-/** Trx. IDs seen on Bankak receipts and statements are 11 digits. A different
- *  length simply fails to match and falls back to manual review. */
-export const TRX_ID_LENGTH = 11;
-
-const MONTHS: Record<string, number> = {
-  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
-  jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
-};
-
 // Description words (English and Arabic UI) that mark fee lines.
 const FEE_WORDS = ['charges', 'stamp duty', 'العمولة', 'دمغة'];
 
-const DATE_RE = /(\d{1,2})-([A-Za-z]{3})-(\d{4})/;
 // A sign directly followed by the amount: "+ 50,000", "-10", "− 95,000.00".
 const AMOUNT_RE = /([+\-−–—])\s*(\d[\d,]*)(?:\.(\d{1,2}))?/;
-const TRX_RE = new RegExp(`(?<!\\d)(\\d{${TRX_ID_LENGTH}})(?!\\d)`);
-
-/** Arabic-Indic and Persian digits to ASCII. */
-export function normalizeDigits(s: string): string {
-  return s
-    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
-    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
-}
-
-function toIsoDate(day: string, mon: string, year: string): string | null {
-  const m = MONTHS[mon.toLowerCase()];
-  const d = Number(day);
-  if (!m || d < 1 || d > 31) return null;
-  return `${year}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-}
-
-function amountToMinor(
-  sign: string,
-  whole: string,
-  frac: string | undefined,
-): number {
-  const minor =
-    Number(whole.replace(/,/g, '')) * 100 +
-    (frac ? Number(frac.padEnd(2, '0')) : 0);
-  return sign === '+' ? minor : -minor;
-}
 
 export function hashLine(
   postedOn: string,
@@ -147,7 +113,8 @@ export function parseStatementOcr(ocr: OcrLine[]): ParsedStatement {
       continue;
     }
     const sign = am[1] === '+' ? '+' : '-';
-    const amountMinor = amountToMinor(sign, am[2], am[3]);
+    const minor = toMinor(am[2], am[3]);
+    const amountMinor = sign === '+' ? minor : -minor;
     const desc = card.desc.join(' ');
     const trxId = TRX_RE.exec(desc)?.[1] ?? null;
     const lower = desc.toLowerCase();

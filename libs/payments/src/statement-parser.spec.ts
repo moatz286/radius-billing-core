@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   creditCandidates,
   hashLine,
-  normalizeDigits,
   ocrLinesFromTsv,
   parseStatementOcr,
 } from './statement-parser.js';
+import { normalizeDigits } from './ocr-common.js';
 import { statementAr } from './__fixtures__/statement-ar.js';
 import { statementEn } from './__fixtures__/statement-en.js';
 
