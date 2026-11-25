@@ -49,7 +49,7 @@ const TIME_RE = /(?<!\d)(\d{1,2}):(\d{2}):(\d{2})(?!\d)/;
 const ACCOUNT_RE = /(?<!\d)(\d{4})\s(\d{4})\s(\d{4})\s(\d{4})(?!\d)/g;
 // Receipt amounts always carry two decimals: "95,000.00" or "95000.00".
 const AMOUNT_RE = /(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(?!\d)/g;
-const STATUS_RE = /\bstatus\b\s*[:\-]?\s*([A-Za-z]+)/i;
+const STATUS_RE = /\bstatus\b\s*[:-]?\s*([A-Za-z]+)/i;
 const MINUS_CHARS = '-−–—';
 
 /**
