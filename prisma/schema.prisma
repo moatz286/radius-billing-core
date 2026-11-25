@@ -1,0 +1,273 @@
+generator client { provider = "prisma-client-js" }
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role { SUPER_ADMIN TENANT_ADMIN RESELLER }
+enum VoucherStatus { UNUSED ACTIVE EXPIRED DEPLETED DISABLED REFUNDED }
+enum TxType { TOPUP VOUCHER_SALE ONLINE_SALE REFUND ADJUSTMENT }
+enum TxStatus { PENDING SUCCEEDED FAILED REVERSED }
+enum BatchStatus { PENDING GENERATING READY FAILED }
+enum CallbackStatus { RECEIVED VERIFIED PROCESSED REJECTED }
+
+model Tenant {
+  id        String   @id @default(uuid()) @db.Uuid
+  slug      String   @unique
+  name      String
+  currency  String   @default("SDG")
+  status    String   @default("ACTIVE")
+  settings  Json     @default("{}")
+  createdAt DateTime @default(now())
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String?  @db.Uuid          // null for SUPER_ADMIN
+  resellerId   String?  @unique @db.Uuid  // set when role = RESELLER
+  role         Role
+  email        String   @unique
+  passwordHash String                      // argon2id
+  locale       String   @default("ar")
+  isActive     Boolean  @default(true)
+  lastLoginAt  DateTime?
+}
+
+model Reseller {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  parentId    String?  @db.Uuid
+  path        String                       // materialized path: /rootId/childId/
+  name        String
+  phone       String?
+  balance     Decimal  @default(0) @db.Decimal(14, 2)
+  creditLimit Decimal  @default(0) @db.Decimal(14, 2)
+  discountPct Decimal  @default(0) @db.Decimal(5, 2)
+  isActive    Boolean  @default(true)
+  @@index([tenantId, path])
+}
+
+// Mapped onto FreeRADIUS's own `nas` table so read_clients = yes works with no sync.
+model NasDevice {
+  id          Int     @id @default(autoincrement())
+  nasname     String  @unique              // = WireGuard tunnel IP, e.g. 10.200.1.2
+  shortname   String
+  type        String  @default("other")
+  secret      String                       // RADIUS shared secret (FreeRADIUS needs plaintext)
+  tenantId    String  @db.Uuid
+  tunnelIp    String                       // used for CoA/PoD and API; never NAS-IP-Address
+  wgPublicKey String  @unique
+  apiUser     String?
+  apiPassEnc  String?                      // AES-256-GCM
+  apiPort     Int     @default(8729)
+  lastSeenAt  DateTime?
+  isActive    Boolean @default(true)
+  @@index([tenantId])
+  @@map("nas")
+}
+
+model Plan {
+  id              String  @id @default(uuid()) @db.Uuid
+  tenantId        String  @db.Uuid
+  code            String
+  name            String
+  price           Decimal @db.Decimal(14, 2)
+  validitySeconds Int                      // wall-clock life, starts at first login
+  uptimeSeconds   Int?                     // total online time (Max-All-Session)
+  dataMiB         BigInt?                  // total data cap
+  downKbps        Int
+  upKbps          Int
+  simultaneousUse Int     @default(1)
+  macBind         Boolean @default(false)
+  idleTimeout     Int?
+  interimInterval Int     @default(300)
+  radiusGroup     String  @unique          // e.g. plan_ab12cd34
+  isActive        Boolean @default(true)
+  @@unique([tenantId, code])
+}
+
+model VoucherBatch {
+  id         String      @id @default(uuid()) @db.Uuid
+  tenantId   String      @db.Uuid
+  resellerId String?     @db.Uuid
+  planId     String      @db.Uuid
+  quantity   Int
+  status     BatchStatus @default(PENDING)
+  layout     String      @default("A4")    // A4 | T58 | T80
+  pdfKey     String?
+  createdBy  String      @db.Uuid
+  createdAt  DateTime    @default(now())
+}
+
+model Voucher {
+  id          String        @id @default(uuid()) @db.Uuid
+  tenantId    String        @db.Uuid
+  batchId     String?       @db.Uuid
+  planId      String        @db.Uuid
+  resellerId  String?       @db.Uuid
+  username    String        @unique        // the printed code, globally unique
+  status      VoucherStatus @default(UNUSED)
+  boundMac    String?
+  soldAt      DateTime?
+  activatedAt DateTime?
+  expiresAt   DateTime?
+  createdAt   DateTime      @default(now())
+  @@index([tenantId, status])
+  @@index([batchId])
+  @@index([resellerId, createdAt])
+}
+
+model VoucherUsage {                       // materialized counters, one row per voucher
+  username      String   @id
+  closedOctets  BigInt   @default(0)
+  closedSeconds Int      @default(0)
+  lastSessionAt DateTime?
+}
+
+// Append-only ledger. amount is signed (credit +, debit -).
+model Transaction {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @db.Uuid
+  resellerId     String?  @db.Uuid
+  type           TxType
+  status         TxStatus
+  amount         Decimal  @db.Decimal(14, 2)
+  balanceAfter   Decimal? @db.Decimal(14, 2)
+  voucherId      String?  @db.Uuid
+  batchId        String?  @db.Uuid
+  provider       String?                   // online sales
+  providerRef    String?
+  portalContext  Json?                     // {planId, mac, nasId, ip}
+  idempotencyKey String   @unique
+  meta           Json?
+  createdAt      DateTime @default(now())
+  @@index([tenantId, createdAt])
+  @@index([resellerId, createdAt])
+  @@index([provider, providerRef])
+}
+
+model PaymentCallback {
+  id              String         @id @default(uuid()) @db.Uuid
+  tenantId        String?        @db.Uuid
+  provider        String
+  providerEventId String
+  transactionId   String?        @db.Uuid
+  signatureValid  Boolean
+  rawBody         String
+  headers         Json
+  status          CallbackStatus @default(RECEIVED)
+  error           String?
+  receivedAt      DateTime       @default(now())
+  processedAt     DateTime?
+  @@unique([provider, providerEventId])   // webhook idempotency
+}
+
+model Radcheck {
+  id        Int    @id @default(autoincrement())
+  username  String @default("")
+  attribute String @default("")
+  op        String @default(":=") @db.VarChar(2)
+  value     String @default("")
+  @@unique([username, attribute])
+  @@map("radcheck")
+}
+model Radreply {
+  id        Int    @id @default(autoincrement())
+  username  String @default("")
+  attribute String @default("")
+  op        String @default("=") @db.VarChar(2)
+  value     String @default("")
+  @@index([username])
+  @@map("radreply")
+}
+model Radusergroup {
+  id        Int    @id @default(autoincrement())
+  username  String @default("")
+  groupname String @default("")
+  priority  Int    @default(0)
+  @@unique([username, groupname])
+  @@map("radusergroup")
+}
+model Radgroupcheck {
+  id        Int    @id @default(autoincrement())
+  groupname String @default("")
+  attribute String @default("")
+  op        String @default(":=") @db.VarChar(2)
+  value     String @default("")
+  @@index([groupname])
+  @@map("radgroupcheck")
+}
+model Radgroupreply {
+  id        Int    @id @default(autoincrement())
+  groupname String @default("")
+  attribute String @default("")
+  op        String @default("=") @db.VarChar(2)
+  value     String @default("")
+  @@index([groupname])
+  @@map("radgroupreply")
+}
+model Radpostauth {
+  id       BigInt   @id @default(autoincrement())
+  username String
+  pass     String?
+  reply    String?
+  calledstationid  String?
+  callingstationid String?
+  authdate DateTime @default(now()) @db.Timestamptz(6)
+  @@index([username, authdate])
+  @@map("radpostauth")
+}
+model Radacct {
+  radacctid          BigInt   @default(autoincrement())
+  acctsessionid      String
+  acctuniqueid       String
+  username           String?
+  nasipaddress       String   @db.Inet
+  nasportid          String?
+  acctstarttime      DateTime @db.Timestamptz(6)
+  acctupdatetime     DateTime? @db.Timestamptz(6)
+  acctstoptime       DateTime? @db.Timestamptz(6)
+  acctinterval       Int?
+  acctsessiontime    BigInt?
+  acctinputoctets    BigInt?
+  acctoutputoctets   BigInt?
+  calledstationid    String?
+  callingstationid   String?
+  acctterminatecause String?
+  framedipaddress    String?  @db.Inet
+  @@id([radacctid, acctstarttime])
+  @@map("radacct")
+}
+
+enum RefStatus { OPEN PAID EXPIRED CANCELLED }
+enum LineStatus { UNMATCHED SUGGESTED SETTLED IGNORED }
+
+model PaymentReference {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @db.Uuid
+  transactionId   String    @unique @db.Uuid
+  code            String
+  amount          Decimal   @db.Decimal(14, 2)
+  purpose         TxType
+  status          RefStatus @default(OPEN)
+  expiresAt       DateTime
+  statementLineId String?   @unique @db.Uuid
+  createdAt       DateTime  @default(now())
+  @@unique([tenantId, code])
+  @@index([tenantId, status, expiresAt])
+}
+
+model BankStatementLine {
+  id                   String     @id @default(uuid()) @db.Uuid
+  tenantId             String     @db.Uuid
+  importId             String     @db.Uuid
+  bankRef              String?
+  lineHash             String
+  bookedAt             DateTime
+  amount               Decimal    @db.Decimal(14, 2)
+  narrative            String
+  status               LineStatus @default(UNMATCHED)
+  suggestedReferenceId String?    @db.Uuid
+  createdAt            DateTime   @default(now())
+  @@unique([tenantId, lineHash])
+}

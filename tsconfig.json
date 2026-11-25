@@ -1,0 +1,79 @@
+{
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "resolvePackageJsonExports": true,
+    "esModuleInterop": true,
+    "isolatedModules": true,
+    "declaration": true,
+    "removeComments": true,
+    "emitDecoratorMetadata": true,
+    "experimentalDecorators": true,
+    "allowSyntheticDefaultImports": true,
+    "target": "ES2023",
+    "sourceMap": true,
+    "outDir": "./dist",
+    "rootDir": ".",
+    "incremental": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "strictPropertyInitialization": false,
+    "types": [
+      "vitest/globals",
+      "node"
+    ],
+    "paths": {
+      "@app/contracts": [
+        "./libs/contracts/src/index.ts"
+      ],
+      "@app/contracts/*": [
+        "./libs/contracts/src/*"
+      ],
+      "@app/crypto": [
+        "./libs/crypto/src/index.ts"
+      ],
+      "@app/crypto/*": [
+        "./libs/crypto/src/*"
+      ],
+      "@app/database": [
+        "./libs/database/src/index.ts"
+      ],
+      "@app/database/*": [
+        "./libs/database/src/*"
+      ],
+      "@app/mikrotik": [
+        "./libs/mikrotik/src/index.ts"
+      ],
+      "@app/mikrotik/*": [
+        "./libs/mikrotik/src/*"
+      ],
+      "@app/queue": [
+        "./libs/queue/src/index.ts"
+      ],
+      "@app/queue/*": [
+        "./libs/queue/src/*"
+      ],
+      "@app/radius": [
+        "./libs/radius/src/index.ts"
+      ],
+      "@app/radius/*": [
+        "./libs/radius/src/*"
+      ]
+    }
+  },
+  "files": [],
+  "references": [
+    {
+      "path": "./apps/api/tsconfig.app.json"
+    },
+    {
+      "path": "./apps/job-worker/tsconfig.app.json"
+    },
+    {
+      "path": "./apps/net-worker/tsconfig.app.json"
+    },
+    {
+      "path": "./tsconfig.spec.json"
+    }
+  ]
+}

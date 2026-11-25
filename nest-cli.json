@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json.schemastore.org/nest-cli",
+  "collection": "@nestjs/schematics",
+  "sourceRoot": "apps/api/src",
+  "compilerOptions": {
+    "deleteOutDir": true,
+    "builder": "rspack",
+    "tsConfigPath": "apps/api/tsconfig.app.json"
+  },
+  "monorepo": true,
+  "root": "apps/api",
+  "projects": {
+    "contracts": {
+      "type": "library",
+      "root": "libs/contracts",
+      "entryFile": "index",
+      "sourceRoot": "libs/contracts/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/contracts/tsconfig.lib.json"
+      }
+    },
+    "crypto": {
+      "type": "library",
+      "root": "libs/crypto",
+      "entryFile": "index",
+      "sourceRoot": "libs/crypto/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/crypto/tsconfig.lib.json"
+      }
+    },
+    "database": {
+      "type": "library",
+      "root": "libs/database",
+      "entryFile": "index",
+      "sourceRoot": "libs/database/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/database/tsconfig.lib.json"
+      }
+    },
+    "job-worker": {
+      "type": "application",
+      "root": "apps/job-worker",
+      "entryFile": "main",
+      "sourceRoot": "apps/job-worker/src",
+      "compilerOptions": {
+        "tsConfigPath": "apps/job-worker/tsconfig.app.json"
+      }
+    },
+    "mikrotik": {
+      "type": "library",
+      "root": "libs/mikrotik",
+      "entryFile": "index",
+      "sourceRoot": "libs/mikrotik/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/mikrotik/tsconfig.lib.json"
+      }
+    },
+    "net-worker": {
+      "type": "application",
+      "root": "apps/net-worker",
+      "entryFile": "main",
+      "sourceRoot": "apps/net-worker/src",
+      "compilerOptions": {
+        "tsConfigPath": "apps/net-worker/tsconfig.app.json"
+      }
+    },
+    "queue": {
+      "type": "library",
+      "root": "libs/queue",
+      "entryFile": "index",
+      "sourceRoot": "libs/queue/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/queue/tsconfig.lib.json"
+      }
+    },
+    "radius": {
+      "type": "library",
+      "root": "libs/radius",
+      "entryFile": "index",
+      "sourceRoot": "libs/radius/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/radius/tsconfig.lib.json"
+      }
+    },
+    "api": {
+      "type": "application",
+      "root": "apps/api",
+      "entryFile": "main",
+      "sourceRoot": "apps/api/src",
+      "compilerOptions": {
+        "tsConfigPath": "apps/api/tsconfig.app.json"
+      }
+    }
+  }
+}
