@@ -57,7 +57,8 @@ jobs:
         env:
           DATABASE_URL: postgresql://generate:generate@localhost:5432/generate
       - run: npm run lint
-      - run: npx tsc --noEmit -p tsconfig.json
+      # Each app is checked with its own tsconfig, as the build does: the root one does not catch everything.
+      - run: npm run typecheck
       - run: npm test
       - name: Migrations match schema.prisma (no drift)
         # The tests above applied every migration to this database.

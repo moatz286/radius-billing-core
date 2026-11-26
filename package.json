@@ -20,7 +20,8 @@
     "test:cov": "vitest run --coverage",
     "test:debug": "vitest --inspect-brk --no-file-parallelism",
     "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
-    "prisma:generate": "DATABASE_URL=${DATABASE_URL:-postgresql://generate:generate@localhost:5432/generate} prisma generate"
+    "prisma:generate": "DATABASE_URL=${DATABASE_URL:-postgresql://generate:generate@localhost:5432/generate} prisma generate",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p apps/api/tsconfig.app.json && tsc --noEmit -p apps/job-worker/tsconfig.app.json && tsc --noEmit -p apps/net-worker/tsconfig.app.json"
   },
   "dependencies": {
     "@google-cloud/storage": "^9.0.0",

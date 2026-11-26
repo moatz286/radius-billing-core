@@ -44,7 +44,7 @@ export class ReportsService {
       vouchersByStatus: Object.fromEntries(vouchers.map((v) => [v.status, v._count._all])),
       sessionsOnline: online[0].n,
       receiptsAwaitingReview: receipts,
-      today: { count: 0, revenue: '0.00', ...sales[0], day: today },
+      today: sales.at(0) ?? { day: today, count: 0, revenue: '0.00' },
     };
   }
 

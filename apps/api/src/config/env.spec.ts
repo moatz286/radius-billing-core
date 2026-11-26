@@ -31,6 +31,10 @@ describe('loadEnv', () => {
     expect(() => loadEnv({ ...base, SECRET_ENCRYPTION_KEY: 'c2hvcnQ=' })).toThrow('32 bytes');
     expect(loadEnv({ ...prod, SECRET_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64') }).NODE_ENV).toBe('production');
   });
+  it('accepts a token lifetime like 30m or 12h and rejects anything else', () => {
+    expect(loadEnv({ ...base, TOKEN_TTL: '30m' }).TOKEN_TTL).toBe('30m');
+    for (const bad of ['forever', '12', '-5h', '1.5h', 'h']) expect(() => loadEnv({ ...base, TOKEN_TTL: bad })).toThrow('TOKEN_TTL');
+  });
   it('rejects a short bootstrap token', () => {
     expect(() => loadEnv({ ...base, BOOTSTRAP_TOKEN: 'short' })).toThrow('BOOTSTRAP_TOKEN');
   });

@@ -16,7 +16,11 @@ export const envSchema = z.object({
     .refine((s) => Buffer.byteLength(s) >= 32, 'JWT_SECRET must be at least 32 bytes (openssl rand -base64 32)'),
   /** How long a bearer token lives. The user is reloaded on every request, so a
    *  deactivated account stops working at once whatever this is. */
-  TOKEN_TTL: z.string().default('12h'),
+  TOKEN_TTL: z
+    .string()
+    .regex(/^[1-9]\d*(ms|s|m|h|d)$/, 'Use a number and a unit, such as 30m or 12h')
+    .transform((v) => v as `${number}${'ms' | 's' | 'm' | 'h' | 'd'}`)
+    .default('12h'),
   /** Comma-separated browser origins allowed to call the API. Empty: none. */
   CORS_ORIGINS: z.string().default('').transform(list),
   /** Enables POST /auth/bootstrap while no super admin exists. Unset: disabled. */
