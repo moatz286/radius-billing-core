@@ -18,7 +18,9 @@ env:
   # GitHub repository (or environment) variables, not secrets:
   #   GCP_PROJECT_ID, GCP_REGION, GAR_REPOSITORY (Artifact Registry repo name),
   #   GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_SERVICE_ACCOUNT
-  # Optional: CLOUD_SQL_INSTANCE (project:region:name), VPC_CONNECTOR,
+  # Optional (infra/terraform outputs these): CLOUD_SQL_INSTANCE (project:region:name),
+  #           VPC_NETWORK + VPC_SUBNET (Direct VPC egress, needed for Redis),
+  #           GCP_RUN_SERVICE_ACCOUNT (runtime identity),
   #           RADACCT_RETENTION_MODE (off|dry-run|archive|drop; default dry-run),
   #           RADACCT_ARCHIVE_BUCKET (required for archive and drop)
   DEPLOY_ENV: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
@@ -83,7 +85,8 @@ jobs:
           FLAGS=(--region "${{ vars.GCP_REGION }}" --image "$IMAGE" --max-retries 0 --task-timeout 600s
                  --set-secrets "DATABASE_URL=radius-database-url-${DEPLOY_ENV}:latest")
           if [ -n "${{ vars.CLOUD_SQL_INSTANCE }}" ]; then FLAGS+=(--set-cloudsql-instances "${{ vars.CLOUD_SQL_INSTANCE }}"); fi
-          if [ -n "${{ vars.VPC_CONNECTOR }}" ]; then FLAGS+=(--vpc-connector "${{ vars.VPC_CONNECTOR }}"); fi
+          if [ -n "${{ vars.VPC_NETWORK }}" ]; then FLAGS+=(--network "${{ vars.VPC_NETWORK }}" --subnet "${{ vars.VPC_SUBNET }}" --vpc-egress private-ranges-only); fi
+          if [ -n "${{ vars.GCP_RUN_SERVICE_ACCOUNT }}" ]; then FLAGS+=(--service-account "${{ vars.GCP_RUN_SERVICE_ACCOUNT }}"); fi
           gcloud run jobs deploy "$JOB" "${FLAGS[@]}"
           gcloud run jobs execute "$JOB" --region "${{ vars.GCP_REGION }}" --wait
 
@@ -108,7 +111,7 @@ jobs:
           - name: job-worker
             access: --no-allow-unauthenticated
             extra: --no-cpu-throttling --min-instances 1 --max-instances 1
-            # REDIS_URL points at Memorystore, so VPC_CONNECTOR must be set too.
+            # REDIS_URL points at Memorystore, so VPC_NETWORK and VPC_SUBNET must be set too.
             secrets: DATABASE_URL=radius-database-url-ENV:latest,REDIS_URL=radius-redis-url-ENV:latest
     steps:
       - uses: google-github-actions/auth@v2
@@ -133,5 +136,6 @@ jobs:
                  --set-env-vars "$ENVVARS"
                  --set-secrets "${SECRETS//ENV/${DEPLOY_ENV}}")
           if [ -n "${{ vars.CLOUD_SQL_INSTANCE }}" ]; then FLAGS+=(--set-cloudsql-instances "${{ vars.CLOUD_SQL_INSTANCE }}"); fi
-          if [ -n "${{ vars.VPC_CONNECTOR }}" ]; then FLAGS+=(--vpc-connector "${{ vars.VPC_CONNECTOR }}"); fi
+          if [ -n "${{ vars.VPC_NETWORK }}" ]; then FLAGS+=(--network "${{ vars.VPC_NETWORK }}" --subnet "${{ vars.VPC_SUBNET }}" --vpc-egress private-ranges-only); fi
+          if [ -n "${{ vars.GCP_RUN_SERVICE_ACCOUNT }}" ]; then FLAGS+=(--service-account "${{ vars.GCP_RUN_SERVICE_ACCOUNT }}"); fi
           gcloud run deploy "$SERVICE" "${FLAGS[@]}"
