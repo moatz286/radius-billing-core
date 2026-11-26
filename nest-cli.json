@@ -19,6 +19,15 @@
         "tsConfigPath": "apps/api/tsconfig.app.json"
       }
     },
+    "archive": {
+      "type": "library",
+      "root": "libs/archive",
+      "entryFile": "index",
+      "sourceRoot": "libs/archive/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/archive/tsconfig.lib.json"
+      }
+    },
     "contracts": {
       "type": "library",
       "root": "libs/contracts",

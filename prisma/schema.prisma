@@ -388,3 +388,53 @@ model AuditLog {
   @@index([tenantId, createdAt])
   @@index([entity, entityId])
 }
+
+// ---- radacct retention (blueprint 2.4): keep 13 months online ----
+// The rollup job writes one usage_daily set and one usage_rollup_state row per
+// day. Retention refuses to detach a partition until every day in its range
+// has a state row whose source_rows equals the rows actually in the partition.
+model UsageDaily {
+  day            DateTime @db.Date
+  username       String
+  nasipaddress   String   @db.Inet
+  sessions       Int
+  sessionSeconds BigInt   @map("session_seconds")
+  inputOctets    BigInt   @map("input_octets")
+  outputOctets   BigInt   @map("output_octets")
+
+  @@id([day, username, nasipaddress])
+  @@index([username, day])
+  @@map("usage_daily")
+}
+
+model UsageRollupState {
+  day        DateTime @id @db.Date
+  sourceRows BigInt   @map("source_rows")
+  rolledUpAt DateTime @default(now()) @map("rolled_up_at") @db.Timestamptz(6)
+
+  @@map("usage_rollup_state")
+}
+
+enum ArchiveState {
+  DETACHED
+  ARCHIVED
+  DROPPED
+}
+
+// One row per retired radacct partition: detached, then archived to object
+// storage and verified, then dropped. The row is what lets a crashed run resume.
+model RadacctArchive {
+  partitionName String       @id @map("partition_name")
+  rangeFrom     DateTime     @map("range_from") @db.Timestamptz(6)
+  rangeTo       DateTime     @map("range_to") @db.Timestamptz(6)
+  rowCount      BigInt       @map("row_count")
+  state         ArchiveState @default(DETACHED)
+  archiveUri    String?      @map("archive_uri")
+  archiveBytes  BigInt?      @map("archive_bytes")
+  archiveMd5    String?      @map("archive_md5")
+  detachedAt    DateTime     @default(now()) @map("detached_at") @db.Timestamptz(6)
+  archivedAt    DateTime?    @map("archived_at") @db.Timestamptz(6)
+  droppedAt     DateTime?    @map("dropped_at") @db.Timestamptz(6)
+
+  @@map("radacct_archive")
+}

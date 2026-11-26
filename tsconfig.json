@@ -23,6 +23,12 @@
       "node"
     ],
     "paths": {
+      "@app/archive": [
+        "./libs/archive/src/index.ts"
+      ],
+      "@app/archive/*": [
+        "./libs/archive/src/*"
+      ],
       "@app/contracts": [
         "./libs/contracts/src/index.ts"
       ],

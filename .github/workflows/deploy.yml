@@ -18,7 +18,9 @@ env:
   # GitHub repository (or environment) variables, not secrets:
   #   GCP_PROJECT_ID, GCP_REGION, GAR_REPOSITORY (Artifact Registry repo name),
   #   GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_SERVICE_ACCOUNT
-  # Optional: CLOUD_SQL_INSTANCE (project:region:name), VPC_CONNECTOR
+  # Optional: CLOUD_SQL_INSTANCE (project:region:name), VPC_CONNECTOR,
+  #           RADACCT_RETENTION_MODE (off|dry-run|archive|drop; default dry-run),
+  #           RADACCT_ARCHIVE_BUCKET (required for archive and drop)
   DEPLOY_ENV: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
 
 jobs:
@@ -121,8 +123,14 @@ jobs:
           SERVICE="radius-${{ matrix.name }}-${DEPLOY_ENV}"
           IMAGE="${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.GAR_REPOSITORY }}/radius-${{ matrix.name }}:${{ github.sha }}"
           # Secrets come from Secret Manager, one set per environment.
+          ENVVARS="NODE_ENV=production,DEPLOY_ENV=${DEPLOY_ENV}"
+          # radacct retention (job-worker): dry-run unless the repository variable says otherwise.
+          if [ "${{ matrix.name }}" = "job-worker" ]; then
+            if [ -n "${{ vars.RADACCT_RETENTION_MODE }}" ]; then ENVVARS+=",RADACCT_RETENTION_MODE=${{ vars.RADACCT_RETENTION_MODE }}"; fi
+            if [ -n "${{ vars.RADACCT_ARCHIVE_BUCKET }}" ]; then ENVVARS+=",RADACCT_ARCHIVE_BUCKET=${{ vars.RADACCT_ARCHIVE_BUCKET }}"; fi
+          fi
           FLAGS=(--region "${{ vars.GCP_REGION }}" --image "$IMAGE" ${{ matrix.access }} ${{ matrix.extra }}
-                 --set-env-vars "NODE_ENV=production,DEPLOY_ENV=${DEPLOY_ENV}"
+                 --set-env-vars "$ENVVARS"
                  --set-secrets "${SECRETS//ENV/${DEPLOY_ENV}}")
           if [ -n "${{ vars.CLOUD_SQL_INSTANCE }}" ]; then FLAGS+=(--set-cloudsql-instances "${{ vars.CLOUD_SQL_INSTANCE }}"); fi
           if [ -n "${{ vars.VPC_CONNECTOR }}" ]; then FLAGS+=(--vpc-connector "${{ vars.VPC_CONNECTOR }}"); fi

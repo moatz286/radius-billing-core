@@ -23,6 +23,7 @@
     "prisma:generate": "DATABASE_URL=${DATABASE_URL:-postgresql://generate:generate@localhost:5432/generate} prisma generate"
   },
   "dependencies": {
+    "@google-cloud/storage": "^9.0.0",
     "@nestjs/bullmq": "^12.0.2",
     "@nestjs/common": "^12.0.1",
     "@nestjs/core": "^12.0.1",
@@ -33,6 +34,7 @@
     "bullmq": "^6.7.10",
     "ioredis": "^6.1.0",
     "pg": "^8.23.1",
+    "pg-copy-streams": "^7.0.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1"
   },
@@ -45,6 +47,7 @@
     "@types/express": "^5.0.0",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.23.1",
+    "@types/pg-copy-streams": "^1.2.5",
     "@types/supertest": "^7.0.0",
     "@vitest/coverage-v8": "^4.1.2",
     "fork-ts-checker-webpack-plugin": "^9.1.0",
