@@ -13,6 +13,14 @@ resource "google_project_iam_member" "radius_run_cloudsql" {
   member  = "serviceAccount:${google_service_account.radius_run.email}"
 }
 
+# Cloud Vision has no fine-grained role of its own: a service account may call it when it may use
+# the project's enabled APIs (the same grant sudarad's runtime account has).
+resource "google_project_iam_member" "radius_run_service_usage" {
+  project = var.project_id
+  role    = "roles/serviceusage.serviceUsageConsumer"
+  member  = "serviceAccount:${google_service_account.radius_run.email}"
+}
+
 resource "google_secret_manager_secret_iam_member" "radius_run_database_url" {
   for_each  = local.environments
   secret_id = google_secret_manager_secret.database_url[each.key].secret_id

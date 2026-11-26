@@ -79,7 +79,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: api, app: api, target: runner, ocr: 'true' }
+          - { name: api, app: api, target: runner }
           - { name: job-worker, app: job-worker, target: runner }
           - { name: net-worker, app: net-worker, target: runner }
           - { name: migrate, app: api, target: migrate }

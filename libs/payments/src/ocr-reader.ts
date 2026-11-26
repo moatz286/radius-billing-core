@@ -1,10 +1,7 @@
 import type { OcrEngine } from './ocr-engine.js';
-import { prepareForOcr } from './ocr-engine.js';
+import { TESSERACT_PROFILE, prepareForOcr } from './ocr-engine.js';
 import { parseReceiptOcr, type ParsedReceipt } from './receipt-parser.js';
 import { parseStatementOcr, type ParsedStatement } from './statement-parser.js';
-
-/** A statement's small coloured digits are only read reliably when enlarged. */
-export const STATEMENT_SCALE = 3;
 
 /**
  * Combines two readings of the same receipt.
@@ -55,11 +52,13 @@ export function mergeReceiptReadings(primary: ParsedReceipt, secondary: ParsedRe
 /** Reads a receipt screenshot: two readings, merged. Throws OcrError when the image cannot be read at all. */
 export async function readReceipt(engine: OcrEngine, image: Buffer): Promise<ParsedReceipt> {
   const prepared = await prepareForOcr(image); // receipts are read at their own size
-  const [sparse, block] = await Promise.all([engine.recognize(prepared, 'sparse'), engine.recognize(prepared, 'block')]);
-  return mergeReceiptReadings(parseReceiptOcr(sparse), parseReceiptOcr(block));
+  const passes = (engine.profile ?? TESSERACT_PROFILE).receiptPasses;
+  const readings = await Promise.all(passes.map(async (mode) => parseReceiptOcr(await engine.recognize(prepared, mode))));
+  return readings.length === 1 ? readings[0] : mergeReceiptReadings(readings[0], readings[1]);
 }
 
 /** Reads a statement screenshot. The lines are only a proposal: an admin confirms them before they count. */
 export async function readStatement(engine: OcrEngine, image: Buffer): Promise<ParsedStatement> {
-  return parseStatementOcr(await engine.recognize(await prepareForOcr(image, { scale: STATEMENT_SCALE }), 'block'));
+  const scale = (engine.profile ?? TESSERACT_PROFILE).statementScale;
+  return parseStatementOcr(await engine.recognize(await prepareForOcr(image, { scale }), 'block'));
 }

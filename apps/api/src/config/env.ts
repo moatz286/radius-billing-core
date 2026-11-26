@@ -29,8 +29,13 @@ export const envSchema = z.object({
   RECEIPTS_BUCKET: z.string().min(3).optional(),
   /** Development only: keep receipts in a local directory instead. */
   RECEIPTS_DIR: z.string().min(1).optional(),
-  /** Reads receipt and statement screenshots. 'tesseract' needs the tesseract program (the api image has it when built with WITH_OCR=true). */
-  OCR_ENGINE: z.enum(['none', 'tesseract']).default('none'),
+  /**
+   * Reads receipt and statement screenshots. 'vision' is Google Cloud Vision (the runtime account needs the
+   * Vision API enabled and serviceusage access). 'tesseract' needs the program installed (the image has it when
+   * built with WITH_OCR=true). 'none': a person reads every receipt.
+   */
+  OCR_ENGINE: z.enum(['none', 'vision', 'tesseract']).default('none'),
+  VISION_LANGUAGE_HINTS: z.string().regex(/^[a-z]{2,3}(,[a-z]{2,3})*$/, 'Language codes joined by commas, such as ar,en').default('ar,en'),
   TESSERACT_LANGUAGES: z.string().regex(/^[a-z]{3}(\+[a-z]{3})*$/, 'Language codes joined by +, such as eng+ara').default('eng+ara'),
   /** Encrypts the passwords stored for managing routers: 32 random bytes, base64. Required in production. */
   SECRET_ENCRYPTION_KEY: z

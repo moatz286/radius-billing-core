@@ -6,10 +6,22 @@ import { ocrLinesFromTsv } from './statement-parser.js';
 /** block (psm 4): reads in order, best for a list of cards. sparse (psm 11): finds scattered text, best for boxed fields. */
 export type OcrMode = 'block' | 'sparse';
 
-export interface OcrEngine {
-  /** Reads an image that went through prepareForOcr. */
-  recognize(image: Buffer, mode: OcrMode): Promise<OcrLine[]>;
+/** How an engine wants to be used. Engines differ: what helps one hurts another. */
+export interface OcrProfile {
+  /** The reading passes made over a receipt; with more than one, their results are merged. */
+  receiptPasses: OcrMode[];
+  /** How much a statement screenshot is enlarged first (1: not at all). */
+  statementScale: number;
 }
+
+export interface OcrEngine {
+  /** Reads an image (PNG or JPEG or WebP). */
+  recognize(image: Buffer, mode: OcrMode): Promise<OcrLine[]>;
+  /** Omitted: the Tesseract way (two passes, statements enlarged 3 times). */
+  profile?: OcrProfile;
+}
+
+export const TESSERACT_PROFILE: OcrProfile = { receiptPasses: ['sparse', 'block'], statementScale: 3 };
 
 export class OcrError extends Error {
   constructor(message: string) {
@@ -74,6 +86,8 @@ export const spawnRunner: Runner = (command, args, stdin, timeoutMs) =>
   });
 
 export class TesseractEngine implements OcrEngine {
+  readonly profile = TESSERACT_PROFILE;
+
   constructor(
     private readonly o: { binary?: string; languages?: string; timeoutMs?: number; run?: Runner } = {},
   ) {}

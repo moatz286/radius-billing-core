@@ -39,3 +39,14 @@ describe('loadEnv', () => {
     expect(() => loadEnv({ ...base, BOOTSTRAP_TOKEN: 'short' })).toThrow('BOOTSTRAP_TOKEN');
   });
 });
+
+describe('OCR settings', () => {
+  const base = { DATABASE_URL: 'postgresql://u:p@h/d', JWT_SECRET: 'x'.repeat(32) };
+  it('defaults to no reader, and accepts vision or tesseract', () => {
+    expect(loadEnv(base).OCR_ENGINE).toBe('none');
+    expect(loadEnv({ ...base, OCR_ENGINE: 'vision' })).toMatchObject({ OCR_ENGINE: 'vision', VISION_LANGUAGE_HINTS: 'ar,en' });
+    expect(loadEnv({ ...base, OCR_ENGINE: 'tesseract' }).OCR_ENGINE).toBe('tesseract');
+    expect(() => loadEnv({ ...base, OCR_ENGINE: 'magic' })).toThrow('OCR_ENGINE');
+    expect(() => loadEnv({ ...base, VISION_LANGUAGE_HINTS: 'Arabic' })).toThrow('VISION_LANGUAGE_HINTS');
+  });
+});

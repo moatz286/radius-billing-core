@@ -41,7 +41,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: api, app: api, target: runner, ocr: 'true' }
+          - { name: api, app: api, target: runner }
           - { name: job-worker, app: job-worker, target: runner }
           - { name: migrate, app: api, target: migrate }
     steps:
@@ -133,7 +133,7 @@ jobs:
           # "^@^" makes @ the separator, so a value may contain commas (CORS_ORIGINS).
           ENVVARS="^@^NODE_ENV=production@DEPLOY_ENV=${DEPLOY_ENV}"
           if [ "${{ matrix.name }}" = "api" ]; then
-            ENVVARS+="@RECEIPTS_BUCKET=${{ vars.RECEIPTS_BUCKET }}@OCR_ENGINE=tesseract"
+            ENVVARS+="@RECEIPTS_BUCKET=${{ vars.RECEIPTS_BUCKET }}@OCR_ENGINE=vision"
             if [ -n "${{ vars.CORS_ORIGINS }}" ]; then ENVVARS+="@CORS_ORIGINS=${{ vars.CORS_ORIGINS }}"; fi
           fi
           # radacct retention (job-worker): dry-run unless the repository variable says otherwise.

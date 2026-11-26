@@ -1,6 +1,7 @@
 export * from './ocr-common.js';
 export * from './ocr-engine.js';
 export * from './ocr-reader.js';
+export * from './vision-engine.js';
 export * from './payment-matching.js';
 export * from './payment-service.js';
 export * from './payment-types.js';
