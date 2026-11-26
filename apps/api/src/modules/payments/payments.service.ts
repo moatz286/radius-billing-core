@@ -5,7 +5,9 @@ import {
   GoneException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
+  ServiceUnavailableException,
   PayloadTooLargeException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
@@ -19,6 +21,9 @@ import {
   checkReceiptImage,
   createPrismaSettleEffect,
   hashLine,
+  readReceipt,
+  readStatement,
+  type OcrEngine,
   type ParsedReceipt,
   type StatementLineRecord,
 } from '@app/payments';
@@ -31,6 +36,7 @@ import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { presentPlan } from '../plans/plans.service.js';
 import { RECEIPT_STORE } from './blob-store.provider.js';
+import { OCR_ENGINE } from './ocr.provider.js';
 import type { ListReceipts, PaymentSettings, PortalPurchase, StatementLines } from './payments.schemas.js';
 
 const DEFAULT_TTL_MINUTES = 60;
@@ -64,11 +70,13 @@ export function readPaymentConfig(settings: unknown): TenantPaymentConfig {
 export class PaymentsApiService {
   /** Matching and settling, with the effects that deliver what was paid for. */
   readonly payments: PaymentService;
+  private readonly logger = new Logger(PaymentsApiService.name);
 
   constructor(
     private readonly db: DatabaseService,
     private readonly audit: AuditService,
     @Inject(RECEIPT_STORE) private readonly store: BlobStore,
+    @Inject(OCR_ENGINE) private readonly ocr: OcrEngine | null,
   ) {
     this.payments = new PaymentService(
       new PrismaPaymentUnitOfWork(db),
@@ -199,16 +207,14 @@ export class PaymentsApiService {
     try {
       image = checkReceiptImage(Buffer.isBuffer(body) ? body : Buffer.alloc(0));
     } catch (e) {
-      if (e instanceof ReceiptImageError) {
-        if (e.code === 'too_large') throw new PayloadTooLargeException(e.message);
-        if (e.code === 'unsupported_type') throw new UnsupportedMediaTypeException(e.message);
-        throw new BadRequestException(e.message);
-      }
+      if (e instanceof ReceiptImageError) throw this.imageProblem(e);
       throw e;
     }
 
     const storageKey = `receipts/${ref.tenantId}/${referenceId}/${image.sha256}.${image.ext}`;
     await this.store.put(storageKey, image.data, image.mime); // keyed by content: a retry overwrites itself
+
+    const parsed = await this.readImage(image.data);
 
     let receiptId: string;
     try {
@@ -226,7 +232,7 @@ export class PaymentsApiService {
             sizeBytes: image.data.length,
             sha256: image.sha256,
             claimedTrxId: trxId,
-            parsed: UNREAD as unknown as Prisma.InputJsonValue,
+            parsed: parsed as unknown as Prisma.InputJsonValue,
           },
         });
         await tx.paymentReference.update({ where: { id: referenceId }, data: { status: 'AWAITING_REVIEW' } });
@@ -242,6 +248,59 @@ export class PaymentsApiService {
 
     const outcome = await this.payments.tryAutoSettle(receiptId);
     return { receiptId, status: outcome.outcome === 'settled' ? 'PAID' : 'AWAITING_REVIEW' };
+  }
+
+  /**
+   * What the image says, as far as it can be read. Never blocks an upload: when there is no reader, or it
+   * fails, every field stays unknown, so no automatic check passes and a person decides.
+   */
+  private async readImage(image: Buffer): Promise<ParsedReceipt> {
+    if (!this.ocr) return UNREAD;
+    try {
+      return await readReceipt(this.ocr, image);
+    } catch (e) {
+      this.logger.warn(`Could not read a receipt image: ${e instanceof Error ? e.message : String(e)}`);
+      return UNREAD;
+    }
+  }
+
+  /**
+   * Proposes statement lines from a screenshot of the bank's statement. Nothing is stored: an admin checks
+   * the lines against the screenshot and submits the right ones to POST /payments/statement-lines.
+   */
+  async previewStatement(body: unknown) {
+    if (!this.ocr) throw new ServiceUnavailableException('Reading screenshots is not switched on on this server');
+    let image;
+    try {
+      image = checkReceiptImage(Buffer.isBuffer(body) ? body : Buffer.alloc(0));
+    } catch (e) {
+      if (e instanceof ReceiptImageError) throw this.imageProblem(e);
+      throw e;
+    }
+    let parsed;
+    try {
+      parsed = await readStatement(this.ocr, image.data);
+    } catch (e) {
+      this.logger.warn(`Could not read a statement image: ${e instanceof Error ? e.message : String(e)}`);
+      throw new BadRequestException('The image could not be read');
+    }
+    return {
+      lines: parsed.lines.map((l) => ({
+        postedOn: l.postedOn,
+        amount: (l.amountMinor / 100).toFixed(2),
+        kind: l.kind === 'fee' ? 'FEE' : 'TRANSFER',
+        trxId: l.trxId,
+        description: l.rawText,
+      })),
+      issues: parsed.issues.map((i) => ({ code: i.code, message: i.message, text: i.rawText })),
+      note: 'Check every line against the screenshot, then submit the correct ones to POST /payments/statement-lines.',
+    };
+  }
+
+  private imageProblem(e: ReceiptImageError): Error {
+    if (e.code === 'too_large') return new PayloadTooLargeException(e.message);
+    if (e.code === 'unsupported_type') return new UnsupportedMediaTypeException(e.message);
+    return new BadRequestException(e.message);
   }
 
   /** Polled by the customer's page. Delivers the voucher code once the payment is settled. */

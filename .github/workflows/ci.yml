@@ -79,7 +79,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: api, app: api, target: runner }
+          - { name: api, app: api, target: runner, ocr: 'true' }
           - { name: job-worker, app: job-worker, target: runner }
           - { name: net-worker, app: net-worker, target: runner }
           - { name: migrate, app: api, target: migrate }
@@ -90,7 +90,9 @@ jobs:
         with:
           context: .
           target: ${{ matrix.target }}
-          build-args: APP=${{ matrix.app }}
+          build-args: |
+            APP=${{ matrix.app }}
+            WITH_OCR=${{ matrix.ocr || 'false' }}
           push: false
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}

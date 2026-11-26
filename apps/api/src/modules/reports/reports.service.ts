@@ -60,9 +60,12 @@ export class ReportsService {
     return { from, to, days, total: total.toFixed(2), count: days.reduce((n, d) => n + d.count, 0) };
   }
 
+  // Transaction.createdAt is a timestamp WITHOUT a time zone, holding UTC. It must be marked as UTC first:
+  // applying a zone to it directly would read the UTC clock time as Khartoum time and put sales made between
+  // Khartoum midnight and 02:00 on the previous day.
   private async revenueByDay(tenantId: string, resellerId: string | null, from: string, to: string) {
     const rows = await this.db.$queryRaw<{ day: string; count: number; revenue: Prisma.Decimal }[]>`
-      SELECT ((t."createdAt" AT TIME ZONE 'Africa/Khartoum')::date)::text AS day,
+      SELECT (((t."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Africa/Khartoum')::date)::text AS day,
              count(*) FILTER (WHERE t.type <> 'REFUND')::int AS count,
              sum(CASE t.type WHEN 'ONLINE_SALE' THEN t.amount ELSE -t.amount END) AS revenue
       FROM "Transaction" t
@@ -70,7 +73,7 @@ export class ReportsService {
         AND t.status = 'SUCCEEDED'
         AND t.type IN ('VOUCHER_SALE', 'ONLINE_SALE', 'REFUND')
         AND (${resellerId}::uuid IS NULL OR t."resellerId" = ${resellerId}::uuid)
-        AND (t."createdAt" AT TIME ZONE 'Africa/Khartoum')::date BETWEEN ${from}::date AND ${to}::date
+        AND ((t."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Africa/Khartoum')::date BETWEEN ${from}::date AND ${to}::date
       GROUP BY 1 ORDER BY 1`;
     return rows.map((r) => ({ day: r.day, count: r.count, revenue: new Prisma.Decimal(r.revenue).toFixed(2) }));
   }

@@ -16,7 +16,7 @@ tenant), with resellers who sell from a prepaid wallet.
 | `apps/job-worker` | Scheduled jobs (all times Khartoum, UTC+2): voucher lifecycle (every minute), stale-session reaper (5 min), usage rollup (00:20), partition upkeep (02:10), radacct retention (03:30, dry-run by default) |
 | `apps/net-worker` | Talks to the routers: delivers queued disconnects and live limit changes (RADIUS Disconnect and CoA). Runs where it can reach the devices, see `docs/devices.md` |
 | `libs/radius` | The glue to FreeRADIUS and the routers: plan and voucher rows, code generation, lifecycle, the RADIUS packet codec, queued device commands |
-| `libs/payments` | Receipt and statement parsing, matching and settling (pure rules, tested) |
+| `libs/payments` | Reading receipt and statement screenshots (Tesseract), parsing, matching and settling; see `docs/ocr.md` |
 | `infra/freeradius` | The FreeRADIUS image config and its end-to-end test |
 | `infra/terraform` | The GCP project: network, Cloud SQL, Redis, secrets, buckets, deploy identity |
 
@@ -58,6 +58,7 @@ Run `npm run typecheck`, not only `tsc -p tsconfig.json`: the root config misses
 | `DATABASE_URL`, `JWT_SECRET` (32+ bytes) | required |
 | `RECEIPTS_BUCKET`, `SECRET_ENCRYPTION_KEY` (32 bytes, base64) | required in production |
 | `BOOTSTRAP_TOKEN` | enables the one-time `POST /auth/bootstrap` that creates the first super admin |
+| `OCR_ENGINE` (`none` or `tesseract`), `TESSERACT_LANGUAGES` (`eng+ara`) | optional; `tesseract` needs the image built with `WITH_OCR=true` |
 | `CORS_ORIGINS`, `TOKEN_TTL` (`12h`), `PORT` | optional |
 
 The environment is validated at startup and every problem is named at once.
@@ -74,7 +75,6 @@ The environment is validated at startup and every problem is named at once.
 
 ## Not built yet
 
-- Reading receipt and statement screenshots automatically (OCR): receipts are reviewed by eye, and the parsing and matching rules are ready for it. Needs real sample screenshots to tune against, which must not go in the repo.
 - Online payment providers and webhooks: needs a provider chosen.
 - Device health checks, RouterOS API management and WireGuard peer management in the net-worker (the schema has the fields).
 - The web portal, admin UI and POS app (`radius-portal-web`, `radius-pos-mobile`) are scaffolds.

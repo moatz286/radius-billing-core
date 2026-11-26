@@ -36,6 +36,14 @@ ENV NODE_ENV=production \
     APP=${APP} \
     PORT=8080
 RUN groupadd --system app && useradd --system --gid app --no-create-home app
+# Reading payment screenshots needs Tesseract (English and Arabic). About 100 MB, so only the api image
+# asks for it: docker build --build-arg WITH_OCR=true
+ARG WITH_OCR=false
+RUN if [ "$WITH_OCR" = "true" ]; then \
+      apt-get update -y \
+      && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-ara \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
 COPY --from=prod-deps --chown=app:app /app/node_modules ./node_modules
 COPY --from=build --chown=app:app /app/dist ./dist
 COPY --chown=app:app package.json ./

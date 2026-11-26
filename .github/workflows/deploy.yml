@@ -41,7 +41,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: api, app: api, target: runner }
+          - { name: api, app: api, target: runner, ocr: 'true' }
           - { name: job-worker, app: job-worker, target: runner }
           - { name: migrate, app: api, target: migrate }
     steps:
@@ -57,7 +57,9 @@ jobs:
         with:
           context: .
           target: ${{ matrix.target }}
-          build-args: APP=${{ matrix.app }}
+          build-args: |
+            APP=${{ matrix.app }}
+            WITH_OCR=${{ matrix.ocr || 'false' }}
           push: true
           tags: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.GAR_REPOSITORY }}/radius-${{ matrix.name }}:${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.name }}
@@ -131,7 +133,7 @@ jobs:
           # "^@^" makes @ the separator, so a value may contain commas (CORS_ORIGINS).
           ENVVARS="^@^NODE_ENV=production@DEPLOY_ENV=${DEPLOY_ENV}"
           if [ "${{ matrix.name }}" = "api" ]; then
-            ENVVARS+="@RECEIPTS_BUCKET=${{ vars.RECEIPTS_BUCKET }}"
+            ENVVARS+="@RECEIPTS_BUCKET=${{ vars.RECEIPTS_BUCKET }}@OCR_ENGINE=tesseract"
             if [ -n "${{ vars.CORS_ORIGINS }}" ]; then ENVVARS+="@CORS_ORIGINS=${{ vars.CORS_ORIGINS }}"; fi
           fi
           # radacct retention (job-worker): dry-run unless the repository variable says otherwise.

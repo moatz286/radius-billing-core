@@ -270,6 +270,13 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
     });
   });
 
+  describe('without a screenshot reader', () => {
+    it('says so when asked to read a statement, instead of pretending', async () => {
+      const res = await t.call('POST', '/payments/statements/preview', { token: admin.token, raw: { data: jpeg(), type: 'image/jpeg' } });
+      expect(res.status).toBe(503);
+    });
+  });
+
   describe('statement lines', () => {
     const lines = (n: number, trxId: string | null = null) => ({
       lines: Array.from({ length: n }, (_, i) => ({ postedOn: '2026-11-20', amount: 1500 + i, trxId: trxId ?? trx(), description: `Funds Transfer - MB #${i}` })),

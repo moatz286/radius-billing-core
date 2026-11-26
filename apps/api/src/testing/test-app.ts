@@ -8,7 +8,9 @@ import { Test } from '@nestjs/testing';
 import { PasswordHasher, TokenService } from '@nestjs/authentication';
 import { DatabaseService, PrismaClient, type Role } from '@app/database';
 import { PrismaPg } from '@prisma/adapter-pg';
+import type { OcrEngine } from '@app/payments';
 import { AppModule } from '../app.module.js';
+import { OCR_ENGINE } from '../modules/payments/ocr.provider.js';
 import { configureApp } from '../app.setup.js';
 
 export const TEST_DB_URL = process.env.TEST_DATABASE_URL;
@@ -47,7 +49,7 @@ export const TEST_PASSWORD = PASSWORD;
  * and recreated, so a failed earlier run leaves nothing behind) and serves it
  * on a random port.
  */
-export async function startTestApp(dbName: string, opts: { reuse?: boolean } = {}): Promise<TestApp> {
+export async function startTestApp(dbName: string, opts: { reuse?: boolean; ocr?: OcrEngine } = {}): Promise<TestApp> {
   // reuse: the database already exists and something else (FreeRADIUS) is connected to it, so
   // it must not be dropped. Migrating is still safe: it only applies what is missing.
   if (!opts.reuse) {
@@ -71,10 +73,9 @@ export async function startTestApp(dbName: string, opts: { reuse?: boolean } = {
   });
 
   const hasher = new PasswordHasher({ logN: 10 }); // the default cost is ~0.3 s per hash
-  const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
-    .overrideProvider(PasswordHasher)
-    .useValue(hasher)
-    .compile();
+  const builder = Test.createTestingModule({ imports: [AppModule] }).overrideProvider(PasswordHasher).useValue(hasher);
+  if (opts.ocr) builder.overrideProvider(OCR_ENGINE).useValue(opts.ocr);
+  const moduleRef = await builder.compile();
   const app = moduleRef.createNestApplication();
   configureApp(app, { CORS_ORIGINS: [] });
   await app.listen(0, '127.0.0.1');

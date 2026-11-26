@@ -292,6 +292,21 @@ describe.skipIf(!TEST_DB_URL)('tenants, users, devices, sessions and reports', (
       expect(res.body.total).toBe('3000.00');
     });
 
+    it('puts a sale on the Khartoum day it happened, either side of Khartoum midnight (22:00 UTC)', async () => {
+      const shop = await t.tenant('midnight');
+      const owner = await t.user({ role: 'TENANT_ADMIN', tenantId: shop.id });
+      const sale = (at: string, amount: string) =>
+        t.db.transaction.create({ data: { tenantId: shop.id, type: 'ONLINE_SALE', status: 'SUCCEEDED', amount, createdAt: new Date(at), idempotencyKey: `mid-${at}` } });
+      await sale('2026-03-10T21:30:00Z', '100'); // 23:30 on the 10th in Khartoum
+      await sale('2026-03-10T22:30:00Z', '200'); // 00:30 on the 11th in Khartoum
+      await sale('2026-03-11T10:00:00Z', '400');
+      const res = await t.call('GET', '/reports/sales?from=2026-03-10&to=2026-03-11', { token: owner.token });
+      expect(res.body.days).toEqual([
+        { day: '2026-03-10', count: 1, revenue: '100.00' },
+        { day: '2026-03-11', count: 2, revenue: '600.00' },
+      ]);
+    });
+
     it('does not mix tenants, and honours the date range', async () => {
       expect((await t.call('GET', '/reports/sales', { token: adminB.token })).body.days).toEqual([]);
       const old = await t.call('GET', '/reports/sales?from=2020-01-01&to=2020-01-31', { token: adminA.token });

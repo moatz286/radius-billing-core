@@ -101,6 +101,14 @@ export class PaymentsController {
     return this.payments.reject(user, id, body.reason);
   }
 
+  /** The body is a screenshot of the bank statement (image/jpeg, image/png or image/webp). */
+  @Can(AccessPolicy, 'tenantAdmin')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Post('payments/statements/preview')
+  previewStatement(@Req() req: Request) {
+    return this.payments.previewStatement(req.body);
+  }
+
   @Can(AccessPolicy, 'tenantAdmin')
   @Post('payments/statement-lines')
   addStatementLines(@CurrentUser() user: AuthUser, @Body({ schema: statementLinesSchema }) body: StatementLines) {
