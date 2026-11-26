@@ -4,6 +4,7 @@ import { redisConnection } from '@app/queue';
 import { JobWorkerController } from './job-worker.controller.js';
 import { JobWorkerService } from './job-worker.service.js';
 import { PartitionUpkeepModule } from './processors/partition-upkeep/partition-upkeep.module.js';
+import { UsageRollupModule } from './processors/rollup-usage/usage-rollup.module.js';
 import { RadacctRetentionModule } from './processors/radacct-retention/radacct-retention.module.js';
 
 @Module({
@@ -14,6 +15,7 @@ import { RadacctRetentionModule } from './processors/radacct-retention/radacct-r
     }),
     PartitionUpkeepModule,
     RadacctRetentionModule,
+    UsageRollupModule,
   ],
   controllers: [JobWorkerController],
   providers: [JobWorkerService],
