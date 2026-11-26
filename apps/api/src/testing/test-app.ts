@@ -67,6 +67,7 @@ export async function startTestApp(dbName: string, opts: { reuse?: boolean } = {
     BOOTSTRAP_TOKEN,
     TOKEN_TTL: '1h',
     RECEIPTS_DIR: mkdtempSync(join(tmpdir(), 'receipts-')),
+    SECRET_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString('base64'),
   });
 
   const hasher = new PasswordHasher({ logN: 10 }); // the default cost is ~0.3 s per hash

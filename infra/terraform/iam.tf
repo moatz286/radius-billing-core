@@ -41,6 +41,13 @@ resource "google_secret_manager_secret_iam_member" "radius_run_bootstrap_token" 
   member    = "serviceAccount:${google_service_account.radius_run.email}"
 }
 
+resource "google_secret_manager_secret_iam_member" "radius_run_secret_key" {
+  for_each  = local.environments
+  secret_id = google_secret_manager_secret.secret_key[each.key].secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.radius_run.email}"
+}
+
 # ---- Deploy identity: what GitHub Actions impersonates ----
 
 resource "google_service_account" "github_actions" {

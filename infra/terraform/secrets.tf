@@ -89,3 +89,25 @@ resource "google_secret_manager_secret_version" "bootstrap_token" {
   secret      = google_secret_manager_secret.bootstrap_token[each.key].id
   secret_data = random_password.bootstrap[each.key].result
 }
+
+# Encrypts the router passwords stored for managing devices (SECRET_ENCRYPTION_KEY, AES-256-GCM).
+# Losing or replacing this key makes the stored passwords unreadable: they would have to be entered again.
+resource "random_id" "secret_key" {
+  for_each    = local.environments
+  byte_length = 32
+}
+
+resource "google_secret_manager_secret" "secret_key" {
+  for_each  = local.environments
+  secret_id = "radius-secret-key-${each.key}"
+  replication {
+    auto {}
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_secret_manager_secret_version" "secret_key" {
+  for_each    = local.environments
+  secret      = google_secret_manager_secret.secret_key[each.key].id
+  secret_data = random_id.secret_key[each.key].b64_std
+}

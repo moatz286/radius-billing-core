@@ -20,9 +20,16 @@ describe('loadEnv', () => {
     expect(loadEnv({ ...base, JWT_SECRET: 'é'.repeat(16) }).JWT_SECRET).toHaveLength(16); // 32 bytes
   });
   it('needs a receipts bucket in production only', () => {
-    expect(() => loadEnv({ ...base, NODE_ENV: 'production' })).toThrow('RECEIPTS_BUCKET is required in production');
-    expect(loadEnv({ ...base, NODE_ENV: 'production', RECEIPTS_BUCKET: 'my-receipts' }).RECEIPTS_BUCKET).toBe('my-receipts');
+    const key = Buffer.alloc(32, 1).toString('base64');
+    expect(() => loadEnv({ ...base, NODE_ENV: 'production', SECRET_ENCRYPTION_KEY: key })).toThrow('RECEIPTS_BUCKET is required in production');
+    expect(loadEnv({ ...base, NODE_ENV: 'production', RECEIPTS_BUCKET: 'my-receipts', SECRET_ENCRYPTION_KEY: key }).RECEIPTS_BUCKET).toBe('my-receipts');
     expect(loadEnv({ ...base, NODE_ENV: 'development' }).RECEIPTS_BUCKET).toBeUndefined();
+  });
+  it('needs a 32-byte encryption key in production, and rejects a wrong-sized one anywhere', () => {
+    const prod = { ...base, NODE_ENV: 'production', RECEIPTS_BUCKET: 'my-receipts' };
+    expect(() => loadEnv(prod)).toThrow('SECRET_ENCRYPTION_KEY is required in production');
+    expect(() => loadEnv({ ...base, SECRET_ENCRYPTION_KEY: 'c2hvcnQ=' })).toThrow('32 bytes');
+    expect(loadEnv({ ...prod, SECRET_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64') }).NODE_ENV).toBe('production');
   });
   it('rejects a short bootstrap token', () => {
     expect(() => loadEnv({ ...base, BOOTSTRAP_TOKEN: 'short' })).toThrow('BOOTSTRAP_TOKEN');

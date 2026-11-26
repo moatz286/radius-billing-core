@@ -25,10 +25,20 @@ export const envSchema = z.object({
   RECEIPTS_BUCKET: z.string().min(3).optional(),
   /** Development only: keep receipts in a local directory instead. */
   RECEIPTS_DIR: z.string().min(1).optional(),
-}).refine((e) => e.NODE_ENV !== 'production' || !!e.RECEIPTS_BUCKET, {
-  path: ['RECEIPTS_BUCKET'],
-  message: 'RECEIPTS_BUCKET is required in production',
-});
+  /** Encrypts the passwords stored for managing routers: 32 random bytes, base64. Required in production. */
+  SECRET_ENCRYPTION_KEY: z
+    .string()
+    .refine((k) => Buffer.from(k, 'base64').length === 32, 'SECRET_ENCRYPTION_KEY must be 32 bytes, base64 (openssl rand -base64 32)')
+    .optional(),
+})
+  .refine((e) => e.NODE_ENV !== 'production' || !!e.RECEIPTS_BUCKET, {
+    path: ['RECEIPTS_BUCKET'],
+    message: 'RECEIPTS_BUCKET is required in production',
+  })
+  .refine((e) => e.NODE_ENV !== 'production' || !!e.SECRET_ENCRYPTION_KEY, {
+    path: ['SECRET_ENCRYPTION_KEY'],
+    message: 'SECRET_ENCRYPTION_KEY is required in production',
+  });
 
 export type Env = z.infer<typeof envSchema>;
 

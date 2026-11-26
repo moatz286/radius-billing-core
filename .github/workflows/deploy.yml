@@ -106,7 +106,7 @@ jobs:
           - name: api
             access: --allow-unauthenticated
             extra: --min-instances 0
-            secrets: DATABASE_URL=radius-database-url-ENV:latest,JWT_SECRET=radius-jwt-secret-ENV:latest,BOOTSTRAP_TOKEN=radius-bootstrap-token-ENV:latest
+            secrets: DATABASE_URL=radius-database-url-ENV:latest,JWT_SECRET=radius-jwt-secret-ENV:latest,BOOTSTRAP_TOKEN=radius-bootstrap-token-ENV:latest,SECRET_ENCRYPTION_KEY=radius-secret-key-ENV:latest
           # The BullMQ consumer must keep its CPU between requests, so it
           # needs always-allocated CPU and at least one instance. It listens
           # on PORT only so Cloud Run sees it as healthy.

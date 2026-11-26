@@ -1,0 +1,98 @@
+import { BadRequestException, Injectable } from '@nestjs/common';
+import { DatabaseService, Prisma, khartoumDay } from '@app/database';
+import { z } from 'zod';
+import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js';
+import type { AuthUser } from '../auth/auth-user.js';
+
+const MAX_DAYS = 366;
+const DAY = 86_400_000;
+
+export const rangeSchema = z.object({
+  tenantId: z.uuid().optional(),
+  /** Khartoum calendar days, inclusive. Default: the last 30 days. */
+  from: z.iso.date().optional(),
+  to: z.iso.date().optional(),
+});
+export type Range = z.infer<typeof rangeSchema>;
+
+export function resolveRange(q: Range, now = new Date()): { from: string; to: string } {
+  const to = q.to ?? khartoumDay(now);
+  const from = q.from ?? new Date(Date.parse(`${to}T00:00:00Z`) - 29 * DAY).toISOString().slice(0, 10);
+  const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY + 1;
+  if (days < 1) throw new BadRequestException('from must not be after to');
+  if (days > MAX_DAYS) throw new BadRequestException(`Ask for at most ${MAX_DAYS} days at a time`);
+  return { from, to };
+}
+
+@Injectable()
+export class ReportsService {
+  constructor(private readonly db: DatabaseService) {}
+
+  /** What an administrator sees first: how many vouchers are in each state, who is online, today's takings. */
+  async summary(user: AuthUser, tenantIdParam?: string) {
+    const tenantId = tenantScope(user, tenantIdParam);
+    const today = khartoumDay(new Date());
+    const [vouchers, online, receipts, sales] = await Promise.all([
+      this.db.voucher.groupBy({ by: ['status'], where: { tenantId }, _count: { _all: true } }),
+      this.db.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM radacct a JOIN nas n ON n.nasname = host(a.nasipaddress)
+        WHERE a.acctstoptime IS NULL AND n."tenantId" = ${tenantId}::uuid`,
+      this.db.paymentReceipt.count({ where: { tenantId, decision: 'PENDING' } }),
+      this.revenueByDay(tenantId, null, today, today),
+    ]);
+    return {
+      vouchersByStatus: Object.fromEntries(vouchers.map((v) => [v.status, v._count._all])),
+      sessionsOnline: online[0].n,
+      receiptsAwaitingReview: receipts,
+      today: { day: today, ...(sales[0] ?? { count: 0, revenue: '0.00' }) },
+    };
+  }
+
+  /**
+   * Takings per Khartoum day: voucher sales and online sales, less refunds. A reseller sees what
+   * they spent. Top-ups and adjustments move a wallet but are not sales.
+   */
+  async sales(user: AuthUser, q: Range) {
+    const tenantId = tenantScope(user, q.tenantId);
+    const { from, to } = resolveRange(q);
+    const days = await this.revenueByDay(tenantId, resellerScope(user), from, to);
+    const total = days.reduce((s, d) => s + Number(d.revenue) * 100, 0) / 100;
+    return { from, to, days, total: total.toFixed(2), count: days.reduce((n, d) => n + d.count, 0) };
+  }
+
+  private async revenueByDay(tenantId: string, resellerId: string | null, from: string, to: string) {
+    const rows = await this.db.$queryRaw<{ day: string; count: number; revenue: Prisma.Decimal }[]>`
+      SELECT ((t."createdAt" AT TIME ZONE 'Africa/Khartoum')::date)::text AS day,
+             count(*) FILTER (WHERE t.type <> 'REFUND')::int AS count,
+             sum(CASE t.type WHEN 'ONLINE_SALE' THEN t.amount ELSE -t.amount END) AS revenue
+      FROM "Transaction" t
+      WHERE t."tenantId" = ${tenantId}::uuid
+        AND t.status = 'SUCCEEDED'
+        AND t.type IN ('VOUCHER_SALE', 'ONLINE_SALE', 'REFUND')
+        AND (${resellerId}::uuid IS NULL OR t."resellerId" = ${resellerId}::uuid)
+        AND (t."createdAt" AT TIME ZONE 'Africa/Khartoum')::date BETWEEN ${from}::date AND ${to}::date
+      GROUP BY 1 ORDER BY 1`;
+    return rows.map((r) => ({ day: r.day, count: r.count, revenue: new Prisma.Decimal(r.revenue).toFixed(2) }));
+  }
+
+  /** Sessions, online time and traffic per Khartoum day, from the daily rollup. */
+  async usage(user: AuthUser, q: Range) {
+    const tenantId = tenantScope(user, q.tenantId);
+    const { from, to } = resolveRange(q);
+    const resellerId = resellerScope(user);
+    const rows = await this.db.$queryRaw<{ day: string; sessions: number; seconds: string; input: string; output: string }[]>`
+      SELECT u.day::text AS day, sum(u.sessions)::int AS sessions, sum(u.session_seconds)::text AS seconds,
+             sum(u.input_octets)::text AS input, sum(u.output_octets)::text AS output
+      FROM usage_daily u
+      JOIN "Voucher" v ON v.username = u.username
+      WHERE v."tenantId" = ${tenantId}::uuid
+        AND (${resellerId}::uuid IS NULL OR v."resellerId" = ${resellerId}::uuid)
+        AND u.day BETWEEN ${from}::date AND ${to}::date
+      GROUP BY u.day ORDER BY u.day`;
+    return {
+      from,
+      to,
+      days: rows.map((r) => ({ day: r.day, sessions: r.sessions, seconds: Number(r.seconds), inputOctets: Number(r.input), outputOctets: Number(r.output) })),
+    };
+  }
+}

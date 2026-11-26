@@ -10,6 +10,11 @@ import { ThrottleModule } from './common/throttle.module.js';
 import { loadEnv } from './config/env.js';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
+import { TenantsModule } from './modules/tenants/tenants.module.js';
+import { UsersModule } from './modules/users/users.module.js';
+import { ReportsModule } from './modules/reports/reports.module.js';
+import { SessionsModule } from './modules/sessions/sessions.module.js';
+import { NasModule } from './modules/nas/nas.module.js';
 import { PaymentsModule } from './modules/payments/payments.module.js';
 import { PlansModule } from './modules/plans/plans.module.js';
 import { ResellersModule } from './modules/resellers/resellers.module.js';
@@ -50,6 +55,11 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     ResellersModule,
     WalletModule,
     PaymentsModule,
+    NasModule,
+    TenantsModule,
+    UsersModule,
+    SessionsModule,
+    ReportsModule,
   ],
   controllers: [AppController, HealthController],
   providers: [AppService, AccessPolicy],
