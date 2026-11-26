@@ -1,0 +1,114 @@
+import { execSync } from 'node:child_process';
+import type { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { PasswordHasher } from '@nestjs/authentication';
+import { DatabaseService, PrismaClient, type Role } from '@app/database';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { AppModule } from '../app.module.js';
+import { configureApp } from '../app.setup.js';
+
+export const TEST_DB_URL = process.env.TEST_DATABASE_URL;
+export const BOOTSTRAP_TOKEN = 'bootstrap-token-for-tests-0123456789';
+
+export interface ApiResponse<T = any> {
+  status: number;
+  body: T;
+}
+
+export interface TestApp {
+  app: INestApplication;
+  db: DatabaseService;
+  /** Calls the running app over HTTP. */
+  call<T = any>(method: string, path: string, opts?: { token?: string; body?: unknown; headers?: Record<string, string> }): Promise<ApiResponse<T>>;
+  /** Creates a tenant. */
+  tenant(slug?: string): Promise<{ id: string; slug: string }>;
+  /** Creates a user with a known password and returns a bearer token for them. */
+  user(o: { role: Role; tenantId?: string | null; resellerId?: string | null; email?: string }): Promise<{ id: string; email: string; token: string }>;
+  close(): Promise<void>;
+}
+
+let counter = 0;
+const PASSWORD = 'correct-horse-battery-staple';
+export const TEST_PASSWORD = PASSWORD;
+
+/**
+ * Boots the real AppModule against a fresh, fully migrated database (dropped
+ * and recreated, so a failed earlier run leaves nothing behind) and serves it
+ * on a random port.
+ */
+export async function startTestApp(dbName: string): Promise<TestApp> {
+  const admin = new PrismaClient({ adapter: new PrismaPg({ connectionString: TEST_DB_URL }) });
+  await admin.$executeRawUnsafe(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+  await admin.$executeRawUnsafe(`CREATE DATABASE ${dbName}`);
+  await admin.$disconnect();
+  const u = new URL(TEST_DB_URL!);
+  u.pathname = `/${dbName}`;
+  execSync('npx prisma migrate deploy', { env: { ...process.env, DATABASE_URL: u.toString() }, stdio: 'pipe' });
+
+  Object.assign(process.env, {
+    NODE_ENV: 'test',
+    DATABASE_URL: u.toString(),
+    JWT_SECRET: 'test-secret-test-secret-test-secret-0123',
+    BOOTSTRAP_TOKEN,
+    TOKEN_TTL: '1h',
+  });
+
+  const hasher = new PasswordHasher({ logN: 10 }); // the default cost is ~0.3 s per hash
+  const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+    .overrideProvider(PasswordHasher)
+    .useValue(hasher)
+    .compile();
+  const app = moduleRef.createNestApplication();
+  configureApp(app, { CORS_ORIGINS: [] });
+  await app.listen(0, '127.0.0.1');
+  const baseUrl = await app.getUrl();
+  const db = app.get(DatabaseService);
+
+  const call: TestApp['call'] = async (method, path, opts = {}) => {
+    const res = await fetch(baseUrl + path, {
+      method,
+      headers: {
+        ...(opts.body !== undefined && { 'content-type': 'application/json' }),
+        ...(opts.token && { authorization: `Bearer ${opts.token}` }),
+        ...opts.headers,
+      },
+      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    });
+    const text = await res.text();
+    let body: unknown = text;
+    try {
+      body = text ? JSON.parse(text) : null;
+    } catch {
+      /* not JSON */
+    }
+    return { status: res.status, body: body as any };
+  };
+
+  return {
+    app,
+    db,
+    call,
+    async tenant(slug = `t${++counter}`) {
+      const t = await db.tenant.create({ data: { slug, name: `Tenant ${slug}` } });
+      return { id: t.id, slug: t.slug };
+    },
+    async user(o) {
+      const email = o.email ?? `u${++counter}-${Date.now()}@example.test`;
+      const created = await db.user.create({
+        data: {
+          role: o.role,
+          tenantId: o.tenantId ?? null,
+          resellerId: o.resellerId ?? null,
+          email,
+          passwordHash: await hasher.hash(PASSWORD),
+        },
+      });
+      const res = await call('POST', '/auth/login', { body: { email, password: PASSWORD } });
+      if (res.status !== 200) throw new Error(`test login failed: ${res.status} ${JSON.stringify(res.body)}`);
+      return { id: created.id, email, token: res.body.accessToken as string };
+    },
+    async close() {
+      await app.close();
+    },
+  };
+}

@@ -1,0 +1,25 @@
+import { describe, expect, it } from 'vitest';
+import { loadEnv } from './env.js';
+
+const base = { DATABASE_URL: 'postgresql://u:p@h/d', JWT_SECRET: 'x'.repeat(32) };
+
+describe('loadEnv', () => {
+  it('applies defaults', () => {
+    expect(loadEnv(base)).toMatchObject({ NODE_ENV: 'development', PORT: 3000, TOKEN_TTL: '12h', CORS_ORIGINS: [] });
+  });
+  it('splits CORS origins and coerces the port', () => {
+    const env = loadEnv({ ...base, PORT: '8080', CORS_ORIGINS: 'https://a.example, https://b.example,' });
+    expect(env.PORT).toBe(8080);
+    expect(env.CORS_ORIGINS).toEqual(['https://a.example', 'https://b.example']);
+  });
+  it('names every problem at once', () => {
+    expect(() => loadEnv({ JWT_SECRET: 'short' })).toThrow(/DATABASE_URL[\s\S]*JWT_SECRET/);
+  });
+  it('rejects a secret under 32 bytes, counting bytes not characters', () => {
+    expect(() => loadEnv({ ...base, JWT_SECRET: 'x'.repeat(31) })).toThrow('at least 32 bytes');
+    expect(loadEnv({ ...base, JWT_SECRET: 'é'.repeat(16) }).JWT_SECRET).toHaveLength(16); // 32 bytes
+  });
+  it('rejects a short bootstrap token', () => {
+    expect(() => loadEnv({ ...base, BOOTSTRAP_TOKEN: 'short' })).toThrow('BOOTSTRAP_TOKEN');
+  });
+});

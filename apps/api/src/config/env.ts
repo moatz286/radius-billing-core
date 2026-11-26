@@ -1,0 +1,36 @@
+import { z } from 'zod';
+
+const list = (raw: string) =>
+  raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+export const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
+  /** HS256 needs at least 32 bytes; a shorter secret stops the app at startup. */
+  JWT_SECRET: z
+    .string()
+    .refine((s) => Buffer.byteLength(s) >= 32, 'JWT_SECRET must be at least 32 bytes (openssl rand -base64 32)'),
+  /** How long a bearer token lives. The user is reloaded on every request, so a
+   *  deactivated account stops working at once whatever this is. */
+  TOKEN_TTL: z.string().default('12h'),
+  /** Comma-separated browser origins allowed to call the API. Empty: none. */
+  CORS_ORIGINS: z.string().default('').transform(list),
+  /** Enables POST /auth/bootstrap while no super admin exists. Unset: disabled. */
+  BOOTSTRAP_TOKEN: z.string().min(24).optional(),
+});
+
+export type Env = z.infer<typeof envSchema>;
+
+/** Parses the environment, naming every problem at once. Throws at startup, not at the first request. */
+export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
+  const parsed = envSchema.safeParse(source);
+  if (!parsed.success) {
+    const problems = parsed.error.issues.map((i) => `${i.path.join('.') || 'env'}: ${i.message}`);
+    throw new Error(`Invalid environment:\n  ${problems.join('\n  ')}`);
+  }
+  return parsed.data;
+}
