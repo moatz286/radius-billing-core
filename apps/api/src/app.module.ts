@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { AuthenticationModule } from '@nestjs/authentication';
+import { AuthenticationModule, type AuthenticationModuleOptions } from '@nestjs/authentication';
 import { AuthorizationModule } from '@nestjs/authorization';
 import { createObserveModule } from '@nestjs/observe';
 import { DatabaseModule } from '@app/database';
@@ -40,7 +40,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     // Order matters: authentication's guard sets the user that authorization
     // and the throttler read, so it comes first.
     AuthenticationModule.forRootAsync({
-      useFactory: () => {
+      useFactory: (): AuthenticationModuleOptions => {
         const env = loadEnv();
         return { accessToken: { key: env.JWT_SECRET, ttl: env.TOKEN_TTL }, refreshToken: false };
       },
