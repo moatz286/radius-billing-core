@@ -1,18 +1,19 @@
 import { Module } from '@nestjs/common';
-import { APP_GUARD } from '@nestjs/core';
 import { AuthenticationModule } from '@nestjs/authentication';
 import { AuthorizationModule } from '@nestjs/authorization';
 import { createObserveModule } from '@nestjs/observe';
-import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { DatabaseModule } from '@app/database';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { AccessPolicy } from './common/access.policy.js';
+import { ThrottleModule } from './common/throttle.module.js';
 import { loadEnv } from './config/env.js';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { PlansModule } from './modules/plans/plans.module.js';
+import { ResellersModule } from './modules/resellers/resellers.module.js';
 import { VouchersModule } from './modules/vouchers/vouchers.module.js';
+import { WalletModule } from './modules/wallet/wallet.module.js';
 import { HealthController } from './modules/health/health.controller.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
@@ -40,16 +41,15 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     }),
     AuthorizationModule.forRoot(),
     // After authentication, so the limit can be per user instead of per address.
-    ThrottlerModule.forRoot({
-      throttlers: [{ ttl: 60_000, limit: 120 }],
-      getTracker: (req: { user?: { id?: string }; ip?: string }) => (req.user?.id ? `user:${req.user.id}` : `ip:${req.ip}`),
-    }),
+    ThrottleModule,
     AuditModule,
     AuthModule,
     PlansModule,
     VouchersModule,
+    ResellersModule,
+    WalletModule,
   ],
   controllers: [AppController, HealthController],
-  providers: [AppService, AccessPolicy, { provide: APP_GUARD, useClass: ThrottlerGuard }],
+  providers: [AppService, AccessPolicy],
 })
 export class AppModule {}

@@ -2,7 +2,7 @@ import { execSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { PasswordHasher } from '@nestjs/authentication';
+import { PasswordHasher, TokenService } from '@nestjs/authentication';
 import { DatabaseService, PrismaClient, type Role } from '@app/database';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { AppModule } from '../app.module.js';
@@ -108,9 +108,10 @@ export async function startTestApp(dbName: string): Promise<TestApp> {
           passwordHash: await hasher.hash(PASSWORD),
         },
       });
-      const res = await call('POST', '/auth/login', { body: { email, password: PASSWORD } });
-      if (res.status !== 200) throw new Error(`test login failed: ${res.status} ${JSON.stringify(res.body)}`);
-      return { id: created.id, email, token: res.body.accessToken as string };
+      // Mint the token directly: the sign-in route is rate-limited (as it should be), and
+      // the tests that care about signing in call it themselves.
+      const issued = await app.get(TokenService).issue(created.id, { method: 'password' });
+      return { id: created.id, email, token: issued.accessToken };
     },
     async reseller(o) {
       const id = randomUUID();
