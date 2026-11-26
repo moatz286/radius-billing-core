@@ -1,7 +1,13 @@
 variable "project_id" {
-  description = "GCP project that hosts radius-billing-core (shared with sudarad)."
+  description = "The generated project ID (the console shows the display name radius-billing)."
   type        = string
-  default     = "sudarad"
+  default     = "orbital-ship-515911-f1"
+}
+
+variable "name_prefix" {
+  description = "Prefix for globally unique bucket names."
+  type        = string
+  default     = "radius-billing"
 }
 
 variable "region" {
@@ -9,16 +15,22 @@ variable "region" {
   default = "me-central1"
 }
 
-variable "vpc_network_name" {
-  description = "Existing VPC that Cloud SQL and Memorystore attach to."
+variable "github_repository" {
+  description = "owner/name of the repository allowed to deploy (workload identity is restricted to it)."
   type        = string
-  default     = "sudarad-vpc"
+  default     = "moatz286/radius-billing-core"
 }
 
-variable "sql_instance_name" {
-  description = "Existing Cloud SQL (Postgres 15) instance. radius gets its own databases and users on it."
+variable "subnet_cidr" {
+  description = "Range for Cloud Run's Direct VPC egress."
   type        = string
-  default     = "sudarad-postgres"
+  default     = "10.10.0.0/24"
+}
+
+variable "db_tier" {
+  description = "Cloud SQL machine type. One instance holds both environments' databases."
+  type        = string
+  default     = "db-custom-1-3840"
 }
 
 variable "redis_memory_gb" {
@@ -34,10 +46,4 @@ variable "redis_tier" {
     staging    = "BASIC"
     production = "BASIC"
   }
-}
-
-variable "vpc_subnet_name" {
-  description = "Existing subnet that Cloud Run's Direct VPC egress uses."
-  type        = string
-  default     = "sudarad-subnet"
 }

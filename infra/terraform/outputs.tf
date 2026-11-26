@@ -1,10 +1,15 @@
 output "github_variables" {
-  description = "Set these as GitHub repository variables (GCP_RUN_SERVICE_ACCOUNT, CLOUD_SQL_INSTANCE, VPC_NETWORK, VPC_SUBNET)."
+  description = "Set these as GitHub repository variables (gh variable set NAME -b VALUE)."
   value = {
-    GCP_RUN_SERVICE_ACCOUNT = google_service_account.radius_run.email
-    CLOUD_SQL_INSTANCE      = local.sql_connection_name
-    VPC_NETWORK             = data.google_compute_network.vpc.name
-    VPC_SUBNET              = var.vpc_subnet_name
+    GCP_PROJECT_ID                 = var.project_id
+    GCP_REGION                     = var.region
+    GAR_REPOSITORY                 = google_artifact_registry_repository.images.repository_id
+    GCP_WORKLOAD_IDENTITY_PROVIDER = google_iam_workload_identity_pool_provider.github.name
+    GCP_SERVICE_ACCOUNT            = google_service_account.github_actions.email
+    GCP_RUN_SERVICE_ACCOUNT        = google_service_account.radius_run.email
+    CLOUD_SQL_INSTANCE             = local.sql_connection_name
+    VPC_NETWORK                    = google_compute_network.vpc.name
+    VPC_SUBNET                     = google_compute_subnetwork.subnet.name
   }
 }
 

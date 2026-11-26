@@ -1,10 +1,10 @@
-# A dedicated runtime identity, so radius can read only its own secrets and
-# bucket (sudarad's cloud-run-sa has project-wide secret access).
+# ---- Runtime identity: reads only radius's own secrets and buckets ----
 
 resource "google_service_account" "radius_run" {
   account_id   = "radius-run-sa"
   display_name = "radius-billing-core Cloud Run"
   description  = "Runtime identity for the radius api, job-worker and migrate job"
+  depends_on   = [google_project_service.apis]
 }
 
 resource "google_project_iam_member" "radius_run_cloudsql" {
@@ -27,9 +27,62 @@ resource "google_secret_manager_secret_iam_member" "radius_run_redis_url" {
   member    = "serviceAccount:${google_service_account.radius_run.email}"
 }
 
-# Deploying a service "as" this account needs act-as permission on it.
+# ---- Deploy identity: what GitHub Actions impersonates ----
+
+resource "google_service_account" "github_actions" {
+  account_id   = "github-actions-sa"
+  display_name = "GitHub Actions"
+  description  = "Used by .github/workflows/deploy.yml"
+  depends_on   = [google_project_service.apis]
+}
+
+resource "google_project_iam_member" "github_actions_run_admin" {
+  project = var.project_id
+  role    = "roles/run.admin" # deploy services, create and run the migrate job, set public access
+  member  = "serviceAccount:${google_service_account.github_actions.email}"
+}
+
+# Deploying a service "as" the runtime account needs act-as permission on it.
 resource "google_service_account_iam_member" "github_actions_act_as_radius_run" {
   service_account_id = google_service_account.radius_run.name
   role               = "roles/iam.serviceAccountUser"
-  member             = "serviceAccount:${data.google_service_account.github_actions.email}"
+  member             = "serviceAccount:${google_service_account.github_actions.email}"
+}
+
+resource "google_artifact_registry_repository_iam_member" "github_actions_push" {
+  repository = google_artifact_registry_repository.images.name
+  location   = var.region
+  role       = "roles/artifactregistry.writer"
+  member     = "serviceAccount:${google_service_account.github_actions.email}"
+}
+
+# ---- Workload identity federation: no long-lived keys ----
+
+resource "google_iam_workload_identity_pool" "github" {
+  workload_identity_pool_id = "github-pool"
+  display_name              = "GitHub Actions"
+  depends_on                = [google_project_service.apis]
+}
+
+resource "google_iam_workload_identity_pool_provider" "github" {
+  workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
+  workload_identity_pool_provider_id = "github-provider"
+  display_name                       = "GitHub"
+
+  # Only this repository can authenticate, not every repo of the owner.
+  attribute_condition = "assertion.repository == '${var.github_repository}'"
+  attribute_mapping = {
+    "google.subject"       = "assertion.sub"
+    "attribute.repository" = "assertion.repository"
+    "attribute.ref"        = "assertion.ref"
+  }
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+resource "google_service_account_iam_member" "github_workload_identity" {
+  service_account_id = google_service_account.github_actions.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repository}"
 }

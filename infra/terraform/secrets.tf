@@ -7,13 +7,14 @@ resource "google_secret_manager_secret" "database_url" {
   replication {
     auto {}
   }
+  depends_on = [google_project_service.apis]
 }
 
 resource "google_secret_manager_secret_version" "database_url" {
   for_each = local.environments
   secret   = google_secret_manager_secret.database_url[each.key].id
-  # Cloud SQL unix-socket form, the same shape sudarad uses. The password has
-  # no special characters, so it needs no escaping.
+  # Cloud SQL unix-socket form. The password has no special characters, so it
+  # needs no escaping.
   secret_data = format(
     "postgresql://%s:%s@localhost/%s?host=/cloudsql/%s&sslmode=disable",
     google_sql_user.radius_app[each.key].name,
@@ -29,6 +30,7 @@ resource "google_secret_manager_secret" "redis_url" {
   replication {
     auto {}
   }
+  depends_on = [google_project_service.apis]
 }
 
 resource "google_secret_manager_secret_version" "redis_url" {

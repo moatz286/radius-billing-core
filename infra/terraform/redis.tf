@@ -11,8 +11,7 @@ resource "google_redis_instance" "radius" {
   redis_version  = "REDIS_7_0"
   display_name   = "radius ${each.key} job queues"
 
-  # The VPC already has private services access (Cloud SQL uses it).
-  authorized_network = data.google_compute_network.vpc.id
+  authorized_network = google_compute_network.vpc.id
   connect_mode       = "PRIVATE_SERVICE_ACCESS"
 
   auth_enabled            = true
@@ -24,7 +23,7 @@ resource "google_redis_instance" "radius" {
     "maxmemory-policy" = "noeviction"
   }
 
-  depends_on = [google_project_service.redis]
+  depends_on = [google_project_service.apis, google_service_networking_connection.private_services]
 
   lifecycle {
     prevent_destroy = true

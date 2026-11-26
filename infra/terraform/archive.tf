@@ -4,7 +4,7 @@
 resource "google_storage_bucket" "radacct_archive" {
   for_each = local.environments
 
-  name                        = "${var.project_id}-radius-archive-${each.key}"
+  name                        = "${var.name_prefix}-archive-${each.key}"
   location                    = var.region
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
