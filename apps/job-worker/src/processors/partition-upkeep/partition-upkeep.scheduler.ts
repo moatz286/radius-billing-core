@@ -9,7 +9,7 @@ import type { Queue } from 'bullmq';
 
 export const DEFAULT_MONTHS_AHEAD = 3;
 
-/** Once a day at 02:10 UTC, plus once whenever a worker starts. */
+/** Once a day at 02:10 Khartoum time, plus once whenever a worker starts. */
 export const PARTITION_UPKEEP_CRON = '10 2 * * *';
 
 // Transient failures (database restarting) retry; alerts never do (see service).
@@ -42,11 +42,11 @@ export class PartitionUpkeepScheduler implements OnApplicationBootstrap {
     // Upsert: restarts and several instances all converge on one schedule.
     await this.queue.upsertJobScheduler(
       PARTITION_UPKEEP_SCHEDULER_ID,
-      { pattern: PARTITION_UPKEEP_CRON, tz: 'UTC' },
+      { pattern: PARTITION_UPKEEP_CRON, tz: 'Africa/Khartoum' },
       { name: 'run', data, opts: JOB_OPTS },
     );
     // A fresh deploy should not wait for 02:10 to get its partitions.
     await this.queue.add('startup', data, JOB_OPTS);
-    this.logger.log(`Scheduled radacct partition upkeep (${PARTITION_UPKEEP_CRON} UTC) and queued a startup run.`);
+    this.logger.log(`Scheduled radacct partition upkeep (${PARTITION_UPKEEP_CRON} Khartoum time) and queued a startup run.`);
   }
 }

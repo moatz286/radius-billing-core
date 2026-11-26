@@ -83,7 +83,8 @@ describe.skipIf(!PG)('usage rollup', () => {
     for (const { relname } of old) await db.$executeRawUnsafe(`DROP TABLE IF EXISTS "${relname}"`);
     await db.$executeRawUnsafe('TRUNCATE radacct, usage_daily, usage_rollup_state, radacct_archive');
     await db.$executeRawUnsafe(
-      `CREATE TABLE radacct_p202401 PARTITION OF radacct FOR VALUES FROM ('2024-01-01 00:00:00+00') TO ('2024-02-01 00:00:00+00')`,
+      // January in Khartoum: from Khartoum midnight on Jan 1 (22:00 UTC on Dec 31).
+      `CREATE TABLE radacct_p202401 PARTITION OF radacct FOR VALUES FROM ('2023-12-31 22:00:00+00') TO ('2024-01-31 22:00:00+00')`,
     );
   });
 
@@ -111,12 +112,32 @@ describe.skipIf(!PG)('usage rollup', () => {
     expect(rows[0]).toMatchObject({ secs: '0', inb: '0', outb: '0' });
   });
 
-  it('assigns a session to the UTC day it started, even when it ends on the next', async () => {
-    await session({ start: '2024-01-05T23:59:59Z', secs: 7200, inb: 5 });
-    await session({ start: '2024-01-06T00:00:00Z', secs: 1, inb: 9 });
+  it('assigns a session to the Khartoum day it started, even when it ends on the next', async () => {
+    // Khartoum midnight is 22:00 UTC the evening before.
+    await session({ start: '2024-01-05T21:59:59Z', secs: 7200, inb: 5 }); // 23:59:59 on Jan 5 in Khartoum
+    await session({ start: '2024-01-05T22:00:00Z', secs: 1, inb: 9 }); // 00:00:00 on Jan 6 in Khartoum
     await rollup();
     expect((await usage('2024-01-05'))[0]).toMatchObject({ sessions: 1, secs: '7200', inb: '5' });
     expect((await usage('2024-01-06'))[0]).toMatchObject({ sessions: 1, secs: '1', inb: '9' });
+  });
+
+  it('puts the first and last Khartoum hours of a month in that month, and in the right day', async () => {
+    await session({ start: '2023-12-31T22:30:00Z', inb: 1 }); // 00:30 on Jan 1 in Khartoum
+    await session({ start: '2024-01-31T21:30:00Z', inb: 2 }); // 23:30 on Jan 31 in Khartoum
+    await rollup({ now: new Date('2024-02-05T05:00:00Z'), maxBackfillDays: 40 });
+    expect((await usage('2024-01-01'))[0]).toMatchObject({ sessions: 1, inb: '1' });
+    expect((await usage('2024-01-31'))[0]).toMatchObject({ sessions: 1, inb: '2' });
+  });
+
+  it('decides what "today" is in Khartoum, not in UTC', async () => {
+    // 23:00 UTC on Jan 9 is already 01:00 on Jan 10 in Khartoum: Jan 9 is complete.
+    const r = await rollup({ now: new Date('2024-01-09T23:00:00Z') });
+    expect(r.days).toContain('2024-01-09');
+    expect(await state('2024-01-10')).toBeUndefined();
+    // 21:00 UTC on Jan 9 is still Jan 9 in Khartoum: Jan 9 is not complete yet.
+    await db.$executeRawUnsafe('TRUNCATE usage_daily, usage_rollup_state');
+    const early = await rollup({ now: new Date('2024-01-09T21:00:00Z') });
+    expect(early.days).not.toContain('2024-01-09');
   });
 
   it('writes a state row for every day, including days with no sessions', async () => {

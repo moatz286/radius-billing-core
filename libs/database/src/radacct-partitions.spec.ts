@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  khartoumDay,
   monthsBetween,
   partitionAlerts,
   type PartitionUpkeepResult,
@@ -14,16 +15,21 @@ const ok: PartitionUpkeepResult = {
 };
 
 describe('monthsBetween', () => {
-  it('counts whole UTC months ahead', () => {
+  it('counts whole Khartoum months ahead', () => {
     const now = new Date('2026-11-25T12:00:00Z');
     expect(monthsBetween(now, '2026-11')).toBe(0);
     expect(monthsBetween(now, '2027-02')).toBe(3);
     expect(monthsBetween(now, '2026-10')).toBe(-1);
   });
 
-  it('uses UTC, not local time, at a month boundary', () => {
-    expect(monthsBetween(new Date('2026-11-30T23:59:59Z'), '2026-12')).toBe(1);
-    expect(monthsBetween(new Date('2026-12-01T00:00:00Z'), '2026-12')).toBe(0);
+  it('turns the month over at Khartoum midnight, 22:00 UTC the evening before', () => {
+    expect(monthsBetween(new Date('2026-11-30T21:59:59Z'), '2026-12')).toBe(1); // 23:59:59 on Nov 30 in Khartoum
+    expect(monthsBetween(new Date('2026-11-30T22:00:00Z'), '2026-12')).toBe(0); // 00:00:00 on Dec 1 in Khartoum
+  });
+
+  it('khartoumDay is the calendar day in Khartoum', () => {
+    expect(khartoumDay(new Date('2026-11-25T21:59:59Z'))).toBe('2026-11-25');
+    expect(khartoumDay(new Date('2026-11-25T22:00:00Z'))).toBe('2026-11-26');
   });
 });
 

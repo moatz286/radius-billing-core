@@ -5,10 +5,12 @@ import { createCsvRowCounter, type ArchiveStore } from '@app/archive';
 import type { Client } from 'pg';
 import copyStreams from 'pg-copy-streams';
 import type { PrismaClient } from './generated/client.js';
-import { monthsBetween } from './radacct-partitions.js';
+import { KHARTOUM_UTC_OFFSET_MS, khartoumDay, monthsBetween } from './radacct-partitions.js';
 
 /**
  * radacct retention (blueprint 2.4): keep `keepMonths` months online.
+ * Months and days are Khartoum's: partition radacct_pYYYYMM runs from Khartoum
+ * midnight on the 1st, so every Khartoum day lies inside a single partition.
  *
  * Each old monthly partition goes through four steps, and each step is
  * recorded in radacct_archive so a crashed run resumes where it stopped:
@@ -84,18 +86,17 @@ function assertPartitionName(name: string): string {
   return `"${name}"`;
 }
 
+/** The instants a partition named radacct_pYYYYMM must cover: that Khartoum month. */
 function monthBounds(name: string): { from: Date; to: Date; ym: string } {
   const m = PARTITION_RE.exec(name)!;
   const y = Number(m[1]);
   const mo = Number(m[2]);
   return {
-    from: new Date(Date.UTC(y, mo - 1, 1)),
-    to: new Date(Date.UTC(y, mo, 1)),
+    from: new Date(Date.UTC(y, mo - 1, 1) - KHARTOUM_UTC_OFFSET_MS),
+    to: new Date(Date.UTC(y, mo, 1) - KHARTOUM_UTC_OFFSET_MS),
     ym: `${m[1]}-${m[2]}`,
   };
 }
-
-const dateOnly = (d: Date) => d.toISOString().slice(0, 10);
 
 /** Why a partition may not be retired yet; empty means every day is covered. */
 export async function rollupGaps(db: PrismaClient, partition: string, from: Date, to: Date): Promise<string[]> {
@@ -106,7 +107,7 @@ export async function rollupGaps(db: PrismaClient, partition: string, from: Date
     `WITH days AS (
        SELECT d::date AS day FROM generate_series($1::date, ($2::date - 1), interval '1 day') d),
      actual AS (
-       SELECT (acctstarttime AT TIME ZONE 'UTC')::date AS day, count(*)::bigint AS n FROM ${table} GROUP BY 1)
+       SELECT (acctstarttime AT TIME ZONE 'Africa/Khartoum')::date AS day, count(*)::bigint AS n FROM ${table} GROUP BY 1)
      SELECT days.day::text AS day, s.source_rows::text AS expected,
             coalesce(a.n, 0)::text AS actual, (s.day IS NULL) AS missing
      FROM days
@@ -114,8 +115,8 @@ export async function rollupGaps(db: PrismaClient, partition: string, from: Date
      LEFT JOIN actual a ON a.day = days.day
      WHERE s.day IS NULL OR s.source_rows <> coalesce(a.n, 0)
      ORDER BY days.day`,
-    dateOnly(from),
-    dateOnly(to),
+    khartoumDay(from),
+    khartoumDay(to),
   );
   const missing = rows.filter((r) => r.missing);
   const changed = rows.filter((r) => !r.missing);
@@ -138,10 +139,14 @@ export function retentionAlerts(r: RetentionReport): string[] {
   return r.blocked.map((b) => `${b.partition} is past retention but blocked: ${b.reasons.join(' ')}`);
 }
 
-async function listAttached(db: PrismaClient): Promise<{ name: string; bound: string }[]> {
+/** Attached monthly partitions with their real bounds as instants (independent of the session time zone). */
+async function listAttached(db: PrismaClient): Promise<{ name: string; lower: Date | null; upper: Date | null }[]> {
   return db.$queryRaw`
-    SELECT c.relname AS name, pg_get_expr(c.relpartbound, c.oid) AS bound
-    FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+    SELECT c.relname AS name, b.m[1]::timestamptz AS lower, b.m[2]::timestamptz AS upper
+    FROM pg_inherits i
+    JOIN pg_class c ON c.oid = i.inhrelid
+    LEFT JOIN LATERAL (
+      SELECT regexp_match(pg_get_expr(c.relpartbound, c.oid), 'FROM \\(''([^'']+)''\\) TO \\(''([^'']+)''\\)') AS m) b ON true
     WHERE i.inhparent = 'radacct'::regclass AND c.relname ~ '^radacct_p[0-9]{6}$'
     ORDER BY c.relname`;
 }
@@ -197,9 +202,13 @@ async function run(deps: RetentionDeps, opts: RetentionOptions, report: Retentio
   let taken = 0;
   for (const p of old) {
     const reasons: string[] = [];
-    const expected = `FOR VALUES FROM ('${p.from.toISOString().replace('T', ' ').replace('.000Z', '+00')}') TO ('${p.to.toISOString().replace('T', ' ').replace('.000Z', '+00')}')`;
-    if (p.bound !== expected) reasons.push(`Unexpected partition bounds: ${p.bound}.`);
-    else reasons.push(...(await rollupGaps(db, p.name, p.from, p.to)));
+    if (p.lower?.getTime() !== p.from.getTime() || p.upper?.getTime() !== p.to.getTime()) {
+      reasons.push(
+        `Unexpected partition bounds: ${p.lower?.toISOString()} to ${p.upper?.toISOString()}, expected ${p.from.toISOString()} to ${p.to.toISOString()} (Khartoum month ${p.ym}).`,
+      );
+    } else {
+      reasons.push(...(await rollupGaps(db, p.name, p.from, p.to)));
+    }
     if (reasons.length) {
       report.blocked.push({ partition: p.name, reasons });
       continue;

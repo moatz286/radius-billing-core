@@ -82,6 +82,20 @@ describe.skipIf(!PG || !REDIS)('radacct partition upkeep', () => {
       expect((await ensureRadacctPartitions(db, { monthsAhead: 3 })).monthsAhead).toBe(3);
     });
 
+    it('starts every monthly partition at Khartoum midnight', async () => {
+      const rows = await db.$queryRaw<{ name: string; lower_local: string }[]>`
+        SELECT c.relname AS name,
+               to_char((regexp_match(pg_get_expr(c.relpartbound, c.oid), 'FROM \\(''([^'']+)''\\)'))[1]::timestamptz
+                       AT TIME ZONE 'Africa/Khartoum', 'YYYY-MM-DD HH24:MI:SS') AS lower_local
+        FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+        WHERE i.inhparent = 'radacct'::regclass AND c.relname ~ '^radacct_p[0-9]{6}$'`;
+      expect(rows.length).toBeGreaterThanOrEqual(4);
+      for (const r of rows) {
+        // The name is the Khartoum month: p202612 starts 2026-12-01 00:00:00 in Khartoum.
+        expect(r.lower_local).toBe(`${r.name.slice(9, 13)}-${r.name.slice(13, 15)}-01 00:00:00`);
+      }
+    });
+
     it('rejects a nonsense monthsAhead', async () => {
       await expect(ensureRadacctPartitions(db, { monthsAhead: -1 })).rejects.toThrow(RangeError);
       await expect(ensureRadacctPartitions(db, { monthsAhead: 99 })).rejects.toThrow(RangeError);
@@ -150,7 +164,7 @@ describe.skipIf(!PG || !REDIS)('radacct partition upkeep', () => {
       const schedulers = await queue.getJobSchedulers();
       const s = schedulers.find((x) => x.key === PARTITION_UPKEEP_SCHEDULER_ID);
       expect(s?.pattern).toBe(PARTITION_UPKEEP_CRON);
-      expect(s?.tz).toBe('UTC');
+      expect(s?.tz).toBe('Africa/Khartoum');
 
       const [done] = await queue.getJobs(['completed']);
       expect(done.returnvalue).toMatchObject({ created: 3, monthsAhead: 3, defaultRows: 0 });

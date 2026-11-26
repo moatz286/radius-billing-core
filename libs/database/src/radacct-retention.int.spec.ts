@@ -12,6 +12,7 @@ import pg from 'pg';
 import copyStreams from 'pg-copy-streams';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PrismaClient } from './generated/client.js';
+import { KHARTOUM_UTC_OFFSET_MS, khartoumDay } from './radacct-partitions.js';
 import {
   retentionAlerts,
   rollupGaps,
@@ -55,8 +56,9 @@ describe.skipIf(!PG)('radacct retention', () => {
   async function makeOld(ym: string, o: { rows?: number; rollup?: boolean } = {}) {
     const [y, m] = ym.split('-').map(Number);
     const name = `radacct_p${y}${String(m).padStart(2, '0')}`;
-    const from = new Date(Date.UTC(y, m - 1, 1));
-    const to = new Date(Date.UTC(y, m, 1));
+    // A Khartoum month starts at Khartoum midnight: 22:00 UTC the evening before.
+    const from = new Date(Date.UTC(y, m - 1, 1) - KHARTOUM_UTC_OFFSET_MS);
+    const to = new Date(Date.UTC(y, m, 1) - KHARTOUM_UTC_OFFSET_MS);
     await db.$executeRawUnsafe(
       `CREATE TABLE "${name}" PARTITION OF radacct FOR VALUES FROM ('${from.toISOString()}') TO ('${to.toISOString()}')`,
     );
@@ -79,10 +81,10 @@ describe.skipIf(!PG)('radacct retention', () => {
   async function rollUp(name: string, from: Date, to: Date) {
     await db.$executeRawUnsafe(
       `INSERT INTO usage_rollup_state (day, source_rows)
-       SELECT d::date, (SELECT count(*) FROM "${name}" WHERE (acctstarttime AT TIME ZONE 'UTC')::date = d::date)
+       SELECT d::date, (SELECT count(*) FROM "${name}" WHERE (acctstarttime AT TIME ZONE 'Africa/Khartoum')::date = d::date)
        FROM generate_series($1::date, ($2::date - 1), interval '1 day') d
        ON CONFLICT (day) DO UPDATE SET source_rows = EXCLUDED.source_rows`,
-      from.toISOString().slice(0, 10), to.toISOString().slice(0, 10),
+      khartoumDay(from), khartoumDay(to),
     );
   }
 
@@ -166,7 +168,8 @@ describe.skipIf(!PG)('radacct retention', () => {
 
     it('blocks a partition whose bounds are not the month its name says', async () => {
       await db.$executeRawUnsafe(
-        `CREATE TABLE radacct_p202402 PARTITION OF radacct FOR VALUES FROM ('2024-02-01 00:00:00+00') TO ('2024-02-15 00:00:00+00')`,
+        // A UTC month: right length, wrong start for a Khartoum month named 2024-02.
+        `CREATE TABLE radacct_p202402 PARTITION OF radacct FOR VALUES FROM ('2024-02-01 00:00:00+00') TO ('2024-03-01 00:00:00+00')`,
       );
       const r = await run();
       expect(r.blocked[0].reasons[0]).toContain('Unexpected partition bounds');

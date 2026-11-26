@@ -12,16 +12,25 @@ export interface PartitionUpkeepResult {
   created: number;
   /** Newest monthly partition as YYYY-MM, or null if there is none. */
   latestMonth: string | null;
-  /** Whole months from the current UTC month to latestMonth. */
+  /** Whole months from the current Khartoum month to latestMonth. */
   monthsAhead: number;
   /** Rows sitting in radacct_default (capped at 1000). */
   defaultRows: number;
 }
 
-/** Whole months from `now`'s UTC month to a YYYY-MM string. */
+/** Sudan is UTC+2 all year, with no daylight saving (since 2017). */
+export const KHARTOUM_UTC_OFFSET_MS = 2 * 60 * 60 * 1000;
+
+/** The Khartoum calendar day (YYYY-MM-DD) of an instant. */
+export function khartoumDay(d: Date): string {
+  return new Date(d.getTime() + KHARTOUM_UTC_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+/** Whole months from `now`'s Khartoum month to a YYYY-MM string. */
 export function monthsBetween(now: Date, yyyymm: string): number {
   const [y, m] = yyyymm.split('-').map(Number);
-  return (y - now.getUTCFullYear()) * 12 + (m - 1 - now.getUTCMonth());
+  const k = new Date(now.getTime() + KHARTOUM_UTC_OFFSET_MS);
+  return (y - k.getUTCFullYear()) * 12 + (m - 1 - k.getUTCMonth());
 }
 
 /** What the admin must hear about. Empty means healthy. */

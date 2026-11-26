@@ -4,7 +4,7 @@ import { QUEUES, RADACCT_RETENTION_SCHEDULER_ID } from '@app/queue';
 import type { Queue } from 'bullmq';
 import { parseRetentionConfig } from './retention-config.js';
 
-/** Daily at 03:30 UTC, after the 02:10 partition upkeep. Not run at startup:
+/** Daily at 03:30 Khartoum time, after the 02:10 partition upkeep. Not run at startup:
  *  a deploy should never be what deletes data. */
 export const RADACCT_RETENTION_CRON = '30 3 * * *';
 
@@ -24,7 +24,7 @@ export class RadacctRetentionScheduler implements OnApplicationBootstrap {
     }
     await this.queue.upsertJobScheduler(
       RADACCT_RETENTION_SCHEDULER_ID,
-      { pattern: RADACCT_RETENTION_CRON, tz: 'UTC' },
+      { pattern: RADACCT_RETENTION_CRON, tz: 'Africa/Khartoum' },
       {
         name: 'run',
         data: {},
@@ -32,6 +32,6 @@ export class RadacctRetentionScheduler implements OnApplicationBootstrap {
         opts: { attempts: 3, backoff: { type: 'exponential', delay: 300_000 }, removeOnComplete: { count: 30 }, removeOnFail: { count: 100 } },
       },
     );
-    this.logger.log(`Scheduled radacct retention (${RADACCT_RETENTION_CRON} UTC, mode ${config.mode}).`);
+    this.logger.log(`Scheduled radacct retention (${RADACCT_RETENTION_CRON} Khartoum time, mode ${config.mode}).`);
   }
 }

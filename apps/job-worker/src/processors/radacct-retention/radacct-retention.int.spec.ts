@@ -44,7 +44,7 @@ describe.skipIf(!PG)('RadacctRetentionService', () => {
 
   async function oldPartition(withRollup: boolean) {
     await db.$executeRawUnsafe(
-      `CREATE TABLE radacct_p202401 PARTITION OF radacct FOR VALUES FROM ('2024-01-01 00:00:00+00') TO ('2024-02-01 00:00:00+00')`,
+      `CREATE TABLE radacct_p202401 PARTITION OF radacct FOR VALUES FROM ('2023-12-31 22:00:00+00') TO ('2024-01-31 22:00:00+00')`,
     );
     await db.$executeRawUnsafe(
       `INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, acctstarttime)

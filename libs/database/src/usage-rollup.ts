@@ -1,16 +1,19 @@
 import type { Client } from 'pg';
 import type { PrismaClient } from './generated/client.js';
+import { khartoumDay } from './radacct-partitions.js';
 
 /**
  * Daily usage rollup (blueprint 2.4), the job radacct retention depends on.
  *
- * For each UTC day it replaces that day's rows in usage_daily with totals per
+ * For each Khartoum day (UTC+2, midnight to midnight) it replaces that day's rows in usage_daily with totals per
  * (username, NAS) and writes a usage_rollup_state row whose source_rows is the
  * number of radacct rows that day. Retention only retires a partition when
  * every day has such a row and its source_rows still equals the partition's.
  *
- * - A session belongs to the day it STARTED, in UTC; its whole duration and
- *   octets are counted there. This is the same rule retention checks.
+ * - A session belongs to the Khartoum day it STARTED; its whole duration and
+ *   octets are counted there. This is the same rule retention checks, and the
+ *   monthly partitions start at Khartoum midnight, so a day is never split
+ *   between two partitions.
  * - A row with no username is counted under '' so the row count still adds up.
  * - Today is never rolled up. Yesterday and a few days before it are redone on
  *   every run, so a session that closes late corrects its day. Older days are final.
@@ -22,7 +25,7 @@ import type { PrismaClient } from './generated/client.js';
 
 export interface RollupOptions {
   now?: Date;
-  /** Days up to and including yesterday that are recomputed every run. */
+  /** Days up to and including yesterday (Khartoum) that are recomputed every run. */
   lookbackDays?: number;
   /** Never-rolled-up days filled per run, oldest first. */
   maxBackfillDays?: number;
@@ -52,6 +55,7 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 86_400_000;
 
 const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+/** Adds whole days to a YYYY-MM-DD string (calendar arithmetic, no time zone involved). */
 export function addDays(day: string, n: number): string {
   return isoDay(new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS));
 }
@@ -93,7 +97,7 @@ async function run(
   maxBackfillDays: number,
   report: RollupReport,
 ): Promise<RollupReport> {
-  const today = isoDay(opts.now ?? new Date());
+  const today = khartoumDay(opts.now ?? new Date()); // Khartoum's calendar day
   const yesterday = addDays(today, -1);
 
   let earliest = opts.earliestDay;
@@ -102,7 +106,7 @@ async function run(
       SELECT min(substr(c.relname, 10)) AS ym
       FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
       WHERE i.inhparent = 'radacct'::regclass AND c.relname ~ '^radacct_p[0-9]{6}$'`;
-    earliest = first.ym ? `${first.ym.slice(0, 4)}-${first.ym.slice(4, 6)}-01` : yesterday;
+    earliest = first.ym ? `${first.ym.slice(0, 4)}-${first.ym.slice(4, 6)}-01` : yesterday; // first Khartoum day of the oldest partition
   }
   if (earliest > yesterday) earliest = yesterday;
 
@@ -145,8 +149,8 @@ async function rollUpDay(db: PrismaClient, day: string): Promise<number> {
                coalesce(sum(acctinputoctets), 0)::bigint AS inb,
                coalesce(sum(acctoutputoctets), 0)::bigint AS outb
         FROM radacct
-        WHERE acctstarttime >= (${day}::date)::timestamp AT TIME ZONE 'UTC'
-          AND acctstarttime <  ((${day}::date) + 1)::timestamp AT TIME ZONE 'UTC'
+        WHERE acctstarttime >= (${day}::date)::timestamp AT TIME ZONE 'Africa/Khartoum'
+          AND acctstarttime <  ((${day}::date) + 1)::timestamp AT TIME ZONE 'Africa/Khartoum'
         GROUP BY 1, 2),
       ins AS (
         INSERT INTO usage_daily (day, username, nasipaddress, sessions, session_seconds, input_octets, output_octets)
