@@ -14,8 +14,13 @@ output "github_variables" {
 }
 
 output "github_environment_variables" {
-  description = "Set RADACCT_ARCHIVE_BUCKET as a variable on each GitHub environment (staging, production), not on the repository."
-  value       = { for k, b in google_storage_bucket.radacct_archive : k => b.name }
+  description = "Set these as variables on each GitHub environment (staging, production), not on the repository."
+  value = {
+    for k in local.environments : k => {
+      RADACCT_ARCHIVE_BUCKET = google_storage_bucket.radacct_archive[k].name
+      RECEIPTS_BUCKET        = google_storage_bucket.receipts[k].name
+    }
+  }
 }
 
 output "redis_hosts" {

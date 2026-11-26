@@ -1,4 +1,7 @@
 import { execSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -20,7 +23,9 @@ export interface TestApp {
   app: INestApplication;
   db: DatabaseService;
   /** Calls the running app over HTTP. */
-  call<T = any>(method: string, path: string, opts?: { token?: string; body?: unknown; headers?: Record<string, string> }): Promise<ApiResponse<T>>;
+  call<T = any>(method: string, path: string, opts?: { token?: string; body?: unknown; raw?: { data: Buffer; type: string }; headers?: Record<string, string> }): Promise<ApiResponse<T>>;
+  /** Like call, but returns the response bytes (for images). */
+  download(path: string, opts?: { token?: string }): Promise<{ status: number; type: string | null; data: Buffer }>;
   /** Creates a tenant. */
   tenant(slug?: string): Promise<{ id: string; slug: string }>;
   /** Creates a user with a known password and returns a bearer token for them. */
@@ -33,6 +38,7 @@ export interface TestApp {
 }
 
 let counter = 0;
+let ipCounter = 0;
 const PASSWORD = 'correct-horse-battery-staple';
 export const TEST_PASSWORD = PASSWORD;
 
@@ -56,6 +62,7 @@ export async function startTestApp(dbName: string): Promise<TestApp> {
     JWT_SECRET: 'test-secret-test-secret-test-secret-0123',
     BOOTSTRAP_TOKEN,
     TOKEN_TTL: '1h',
+    RECEIPTS_DIR: mkdtempSync(join(tmpdir(), 'receipts-')),
   });
 
   const hasher = new PasswordHasher({ logN: 10 }); // the default cost is ~0.3 s per hash
@@ -73,11 +80,15 @@ export async function startTestApp(dbName: string): Promise<TestApp> {
     const res = await fetch(baseUrl + path, {
       method,
       headers: {
+        // A different client address per call, as real customers have; a test that
+        // checks rate limiting pins one with its own x-forwarded-for header.
+        'x-forwarded-for': `10.${(++ipCounter >> 16) & 255}.${(ipCounter >> 8) & 255}.${ipCounter & 255}`,
         ...(opts.body !== undefined && { 'content-type': 'application/json' }),
+        ...(opts.raw && { 'content-type': opts.raw.type }),
         ...(opts.token && { authorization: `Bearer ${opts.token}` }),
         ...opts.headers,
       },
-      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      body: opts.raw ? new Uint8Array(opts.raw.data) : opts.body === undefined ? undefined : JSON.stringify(opts.body),
     });
     const text = await res.text();
     let body: unknown = text;
@@ -89,10 +100,16 @@ export async function startTestApp(dbName: string): Promise<TestApp> {
     return { status: res.status, body: body as any };
   };
 
+  const download: TestApp['download'] = async (path, opts = {}) => {
+    const res = await fetch(baseUrl + path, { headers: opts.token ? { authorization: `Bearer ${opts.token}` } : {} });
+    return { status: res.status, type: res.headers.get('content-type'), data: Buffer.from(await res.arrayBuffer()) };
+  };
+
   const self: TestApp = {
     app,
     db,
     call,
+    download,
     async tenant(slug = `t${++counter}`) {
       const t = await db.tenant.create({ data: { slug, name: `Tenant ${slug}` } });
       return { id: t.id, slug: t.slug };

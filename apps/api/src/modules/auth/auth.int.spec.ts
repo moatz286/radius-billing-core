@@ -93,7 +93,7 @@ describe.skipIf(!TEST_DB_URL)('API foundation: health, sign-in, roles', () => {
     it('rate-limits repeated sign-in attempts', async () => {
       const statuses: number[] = [];
       for (let i = 0; i < 14; i++) {
-        statuses.push((await t.call('POST', '/auth/login', { body: { email: 'x@example.test', password: 'nope' } })).status);
+        statuses.push((await t.call('POST', '/auth/login', { headers: { 'x-forwarded-for': '203.0.113.9' }, body: { email: 'x@example.test', password: 'nope' } })).status);
       }
       expect(statuses).toContain(429);
     });

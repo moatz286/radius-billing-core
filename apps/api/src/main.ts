@@ -15,7 +15,6 @@ async function bootstrap() {
       redact: ['password', 'authorization', 'token', 'accessToken'],
     }),
   });
-  app.set('trust proxy', 1); // Cloud Run's front end: req.ip is the client, not the proxy
   configureApp(app, env);
   const server = await app.listen(env.PORT, '0.0.0.0');
   // Longer than the load balancer's idle timeout, or it reuses closed connections and answers 502.

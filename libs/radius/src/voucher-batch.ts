@@ -6,7 +6,8 @@ export interface BatchSpec extends CodeOptions {
   planId: string;
   /** The plan's FreeRADIUS group. */
   radiusGroup: string;
-  batchId: string;
+  /** Null for a single voucher that belongs to no printed batch (an online sale). */
+  batchId?: string | null;
   resellerId?: string | null;
   quantity: number;
   /** When set, the vouchers are created as sold at this time. */
@@ -28,7 +29,7 @@ export async function createVoucherBatch(tx: Tx, spec: BatchSpec): Promise<strin
       data: generateCodes(want, spec).map((username) => ({
         tenantId: spec.tenantId,
         planId: spec.planId,
-        batchId: spec.batchId,
+        batchId: spec.batchId ?? null,
         resellerId: spec.resellerId ?? null,
         username,
         soldAt: spec.soldAt ?? null,

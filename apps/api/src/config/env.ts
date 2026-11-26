@@ -21,6 +21,13 @@ export const envSchema = z.object({
   CORS_ORIGINS: z.string().default('').transform(list),
   /** Enables POST /auth/bootstrap while no super admin exists. Unset: disabled. */
   BOOTSTRAP_TOKEN: z.string().min(24).optional(),
+  /** Private bucket for uploaded payment receipts. Required in production (Cloud Run has no durable disk). */
+  RECEIPTS_BUCKET: z.string().min(3).optional(),
+  /** Development only: keep receipts in a local directory instead. */
+  RECEIPTS_DIR: z.string().min(1).optional(),
+}).refine((e) => e.NODE_ENV !== 'production' || !!e.RECEIPTS_BUCKET, {
+  path: ['RECEIPTS_BUCKET'],
+  message: 'RECEIPTS_BUCKET is required in production',
 });
 
 export type Env = z.infer<typeof envSchema>;

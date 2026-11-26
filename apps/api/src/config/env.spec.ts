@@ -19,6 +19,11 @@ describe('loadEnv', () => {
     expect(() => loadEnv({ ...base, JWT_SECRET: 'x'.repeat(31) })).toThrow('at least 32 bytes');
     expect(loadEnv({ ...base, JWT_SECRET: 'é'.repeat(16) }).JWT_SECRET).toHaveLength(16); // 32 bytes
   });
+  it('needs a receipts bucket in production only', () => {
+    expect(() => loadEnv({ ...base, NODE_ENV: 'production' })).toThrow('RECEIPTS_BUCKET is required in production');
+    expect(loadEnv({ ...base, NODE_ENV: 'production', RECEIPTS_BUCKET: 'my-receipts' }).RECEIPTS_BUCKET).toBe('my-receipts');
+    expect(loadEnv({ ...base, NODE_ENV: 'development' }).RECEIPTS_BUCKET).toBeUndefined();
+  });
   it('rejects a short bootstrap token', () => {
     expect(() => loadEnv({ ...base, BOOTSTRAP_TOKEN: 'short' })).toThrow('BOOTSTRAP_TOKEN');
   });

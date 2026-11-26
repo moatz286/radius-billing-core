@@ -44,3 +44,48 @@ resource "google_secret_manager_secret_version" "redis_url" {
     google_redis_instance.radius[each.key].port,
   )
 }
+
+# ---- API secrets (apps/api refuses to start without JWT_SECRET) ----
+
+resource "random_password" "jwt" {
+  for_each = local.environments
+  length   = 64
+  special  = false
+}
+
+resource "google_secret_manager_secret" "jwt_secret" {
+  for_each  = local.environments
+  secret_id = "radius-jwt-secret-${each.key}"
+  replication {
+    auto {}
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_secret_manager_secret_version" "jwt_secret" {
+  for_each    = local.environments
+  secret      = google_secret_manager_secret.jwt_secret[each.key].id
+  secret_data = random_password.jwt[each.key].result
+}
+
+# Opens POST /auth/bootstrap, which creates the first super admin and then closes for good.
+resource "random_password" "bootstrap" {
+  for_each = local.environments
+  length   = 40
+  special  = false
+}
+
+resource "google_secret_manager_secret" "bootstrap_token" {
+  for_each  = local.environments
+  secret_id = "radius-bootstrap-token-${each.key}"
+  replication {
+    auto {}
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_secret_manager_secret_version" "bootstrap_token" {
+  for_each    = local.environments
+  secret      = google_secret_manager_secret.bootstrap_token[each.key].id
+  secret_data = random_password.bootstrap[each.key].result
+}

@@ -10,6 +10,7 @@ import { ThrottleModule } from './common/throttle.module.js';
 import { loadEnv } from './config/env.js';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
+import { PaymentsModule } from './modules/payments/payments.module.js';
 import { PlansModule } from './modules/plans/plans.module.js';
 import { ResellersModule } from './modules/resellers/resellers.module.js';
 import { VouchersModule } from './modules/vouchers/vouchers.module.js';
@@ -48,6 +49,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     VouchersModule,
     ResellersModule,
     WalletModule,
+    PaymentsModule,
   ],
   controllers: [AppController, HealthController],
   providers: [AppService, AccessPolicy],
