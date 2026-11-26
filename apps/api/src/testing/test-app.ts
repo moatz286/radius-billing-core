@@ -47,11 +47,15 @@ export const TEST_PASSWORD = PASSWORD;
  * and recreated, so a failed earlier run leaves nothing behind) and serves it
  * on a random port.
  */
-export async function startTestApp(dbName: string): Promise<TestApp> {
-  const admin = new PrismaClient({ adapter: new PrismaPg({ connectionString: TEST_DB_URL }) });
-  await admin.$executeRawUnsafe(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-  await admin.$executeRawUnsafe(`CREATE DATABASE ${dbName}`);
-  await admin.$disconnect();
+export async function startTestApp(dbName: string, opts: { reuse?: boolean } = {}): Promise<TestApp> {
+  // reuse: the database already exists and something else (FreeRADIUS) is connected to it, so
+  // it must not be dropped. Migrating is still safe: it only applies what is missing.
+  if (!opts.reuse) {
+    const admin = new PrismaClient({ adapter: new PrismaPg({ connectionString: TEST_DB_URL }) });
+    await admin.$executeRawUnsafe(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await admin.$executeRawUnsafe(`CREATE DATABASE ${dbName}`);
+    await admin.$disconnect();
+  }
   const u = new URL(TEST_DB_URL!);
   u.pathname = `/${dbName}`;
   execSync('npx prisma migrate deploy', { env: { ...process.env, DATABASE_URL: u.toString() }, stdio: 'pipe' });

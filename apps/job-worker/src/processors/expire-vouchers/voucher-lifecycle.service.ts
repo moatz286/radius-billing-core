@@ -1,0 +1,30 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { DatabaseService } from '@app/database';
+import { runVoucherLifecycle, type LifecycleReport } from '@app/radius';
+import { parseLifecycleConfig } from './lifecycle-config.js';
+
+@Injectable()
+export class VoucherLifecycleService {
+  private readonly logger = new Logger(VoucherLifecycleService.name);
+
+  constructor(private readonly db: DatabaseService) {}
+
+  /** Activates, expires and depletes vouchers, repeating while a backlog remains. */
+  async run(): Promise<LifecycleReport> {
+    const config = parseLifecycleConfig(process.env);
+    const total: LifecycleReport = { activated: 0, expired: 0, depleted: 0, more: false };
+    for (let round = 0; round < config.maxRounds; round++) {
+      const r = await runVoucherLifecycle(this.db, { batchSize: config.batchSize, lookbackHours: config.lookbackHours });
+      total.activated += r.activated;
+      total.expired += r.expired;
+      total.depleted += r.depleted;
+      total.more = r.more;
+      if (!r.more) break;
+    }
+    if (total.activated + total.expired + total.depleted > 0) {
+      this.logger.log(`Vouchers: ${total.activated} activated, ${total.expired} expired, ${total.depleted} depleted.`);
+    }
+    if (total.more) this.logger.warn('A voucher backlog remains; the next run continues.');
+    return total;
+  }
+}

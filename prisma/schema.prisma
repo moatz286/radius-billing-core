@@ -83,7 +83,8 @@ model Reseller {
   @@index([tenantId, path])
 }
 
-// Mapped onto FreeRADIUS's own `nas` table so read_clients = yes works with no sync.
+// Mapped onto FreeRADIUS's own `nas` table, so read_clients = yes needs no separate client list.
+// FreeRADIUS reads it when it starts or receives SIGHUP: a new device takes effect after a reload.
 model NasDevice {
   id          Int     @id @default(autoincrement())
   nasname     String  @unique              // = WireGuard tunnel IP, e.g. 10.200.1.2

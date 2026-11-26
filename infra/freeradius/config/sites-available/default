@@ -1,0 +1,75 @@
+#
+#  radius-billing-core: the one virtual server. Vouchers are PAP or CHAP logins from a hotspot.
+#
+server default {
+	listen {
+		type = auth
+		ipaddr = *
+		port = 0
+		limit {
+			max_connections = 16
+			lifetime = 0
+			idle_timeout = 30
+		}
+	}
+
+	listen {
+		type = acct
+		ipaddr = *
+		port = 0
+		limit {
+			max_connections = 16
+			lifetime = 0
+			idle_timeout = 30
+		}
+	}
+
+	authorize {
+		filter_username
+		preprocess
+		chap
+		mschap
+		#  sql loads the voucher's password, its plan group and any Auth-Type := Reject or
+		#  Expiration the application wrote. Everything after it only reads those.
+		sql
+		expiration
+		logintime
+		voucher_time
+		voucher_data
+		pap
+	}
+
+	authenticate {
+		Auth-Type PAP {
+			pap
+		}
+		Auth-Type CHAP {
+			chap
+		}
+		Auth-Type MS-CHAP {
+			mschap
+		}
+	}
+
+	preacct {
+		preprocess
+		acct_unique
+	}
+
+	accounting {
+		sql
+	}
+
+	#  Simultaneous-Use: counted from the open sessions in radacct.
+	session {
+		sql
+	}
+
+	post-auth {
+		sql
+		Post-Auth-Type REJECT {
+			sql
+			attr_filter.access_reject
+		}
+	}
+}

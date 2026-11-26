@@ -92,3 +92,20 @@ jobs:
           push: false
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  freeradius:
+    # The one place the whole chain runs together: the API provisions a voucher, a real
+    # FreeRADIUS logs it in and records its accounting, and the usage counters decide the
+    # next login. See infra/freeradius/e2e.sh.
+    name: FreeRADIUS end to end
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run prisma:generate
+      - run: infra/freeradius/e2e.sh
