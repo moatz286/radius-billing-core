@@ -1,4 +1,5 @@
 import { execSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { PasswordHasher } from '@nestjs/authentication';
@@ -24,6 +25,10 @@ export interface TestApp {
   tenant(slug?: string): Promise<{ id: string; slug: string }>;
   /** Creates a user with a known password and returns a bearer token for them. */
   user(o: { role: Role; tenantId?: string | null; resellerId?: string | null; email?: string }): Promise<{ id: string; email: string; token: string }>;
+  /** Creates a reseller with a wallet and a RESELLER user for it. */
+  reseller(o: { tenantId: string; balance?: string; creditLimit?: string; discountPct?: string; name?: string }): Promise<{ id: string; userId: string; token: string }>;
+  /** Creates a plan through the API as the given admin and returns it. */
+  plan(adminToken: string, o?: Record<string, unknown>): Promise<any>;
   close(): Promise<void>;
 }
 
@@ -84,7 +89,7 @@ export async function startTestApp(dbName: string): Promise<TestApp> {
     return { status: res.status, body: body as any };
   };
 
-  return {
+  const self: TestApp = {
     app,
     db,
     call,
@@ -107,8 +112,33 @@ export async function startTestApp(dbName: string): Promise<TestApp> {
       if (res.status !== 200) throw new Error(`test login failed: ${res.status} ${JSON.stringify(res.body)}`);
       return { id: created.id, email, token: res.body.accessToken as string };
     },
+    async reseller(o) {
+      const id = randomUUID();
+      await db.reseller.create({
+        data: {
+          id,
+          tenantId: o.tenantId,
+          path: `/${id}/`,
+          name: o.name ?? `Reseller ${++counter}`,
+          balance: o.balance ?? '0',
+          creditLimit: o.creditLimit ?? '0',
+          discountPct: o.discountPct ?? '0',
+        },
+      });
+      const u = await self.user({ role: 'RESELLER', tenantId: o.tenantId, resellerId: id });
+      return { id, userId: u.id, token: u.token };
+    },
+    async plan(adminToken, o = {}) {
+      const res = await call('POST', '/plans', {
+        token: adminToken,
+        body: { code: `P${++counter}`, name: 'Plan', price: '1000', validitySeconds: 86_400, downKbps: 2048, upKbps: 512, ...o },
+      });
+      if (res.status !== 201) throw new Error(`test plan failed: ${res.status} ${JSON.stringify(res.body)}`);
+      return res.body;
+    },
     async close() {
       await app.close();
     },
   };
+  return self;
 }

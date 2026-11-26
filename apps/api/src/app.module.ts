@@ -11,6 +11,8 @@ import { AccessPolicy } from './common/access.policy.js';
 import { loadEnv } from './config/env.js';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
+import { PlansModule } from './modules/plans/plans.module.js';
+import { VouchersModule } from './modules/vouchers/vouchers.module.js';
 import { HealthController } from './modules/health/health.controller.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
@@ -44,6 +46,8 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     }),
     AuditModule,
     AuthModule,
+    PlansModule,
+    VouchersModule,
   ],
   controllers: [AppController, HealthController],
   providers: [AppService, AccessPolicy, { provide: APP_GUARD, useClass: ThrottlerGuard }],
