@@ -23,12 +23,15 @@
     "prisma:generate": "DATABASE_URL=${DATABASE_URL:-postgresql://generate:generate@localhost:5432/generate} prisma generate"
   },
   "dependencies": {
+    "@nestjs/bullmq": "^12.0.2",
     "@nestjs/common": "^12.0.1",
     "@nestjs/core": "^12.0.1",
     "@nestjs/observe": "^0.3.0",
     "@nestjs/platform-express": "^12.0.1",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
+    "bullmq": "^6.7.10",
+    "ioredis": "^6.1.0",
     "pg": "^8.23.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1"

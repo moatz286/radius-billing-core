@@ -8,5 +8,11 @@ export default defineConfig({
     globals: true,
     root: './',
     include: ['**/*.spec.ts'],
+    // The database tests share one Postgres server. Running files one at a
+    // time keeps them from starving each other (they time out on a busy
+    // machine); the unit tests take about a second either way.
+    fileParallelism: false,
+    testTimeout: 30_000,
+    hookTimeout: 120_000,
   },
 });

@@ -99,12 +99,15 @@ jobs:
           - name: api
             access: --allow-unauthenticated
             extra: --min-instances 0
+            secrets: DATABASE_URL=radius-database-url-ENV:latest
           # The BullMQ consumer must keep its CPU between requests, so it
           # needs always-allocated CPU and at least one instance. It listens
           # on PORT only so Cloud Run sees it as healthy.
           - name: job-worker
             access: --no-allow-unauthenticated
             extra: --no-cpu-throttling --min-instances 1 --max-instances 1
+            # REDIS_URL points at Memorystore, so VPC_CONNECTOR must be set too.
+            secrets: DATABASE_URL=radius-database-url-ENV:latest,REDIS_URL=radius-redis-url-ENV:latest
     steps:
       - uses: google-github-actions/auth@v2
         with:
@@ -112,13 +115,15 @@ jobs:
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
       - uses: google-github-actions/setup-gcloud@v2
       - name: Deploy to Cloud Run
+        env:
+          SECRETS: ${{ matrix.secrets }}
         run: |
           SERVICE="radius-${{ matrix.name }}-${DEPLOY_ENV}"
           IMAGE="${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.GAR_REPOSITORY }}/radius-${{ matrix.name }}:${{ github.sha }}"
           # Secrets come from Secret Manager, one set per environment.
           FLAGS=(--region "${{ vars.GCP_REGION }}" --image "$IMAGE" ${{ matrix.access }} ${{ matrix.extra }}
                  --set-env-vars "NODE_ENV=production,DEPLOY_ENV=${DEPLOY_ENV}"
-                 --set-secrets "DATABASE_URL=radius-database-url-${DEPLOY_ENV}:latest")
+                 --set-secrets "${SECRETS//ENV/${DEPLOY_ENV}}")
           if [ -n "${{ vars.CLOUD_SQL_INSTANCE }}" ]; then FLAGS+=(--set-cloudsql-instances "${{ vars.CLOUD_SQL_INSTANCE }}"); fi
           if [ -n "${{ vars.VPC_CONNECTOR }}" ]; then FLAGS+=(--vpc-connector "${{ vars.VPC_CONNECTOR }}"); fi
           gcloud run deploy "$SERVICE" "${FLAGS[@]}"
