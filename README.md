@@ -14,8 +14,8 @@ tenant), with resellers who sell from a prepaid wallet.
 |---|---|
 | `apps/api` | HTTP API: sign-in, plans, vouchers, resellers and wallets, POS sales, payments and receipt review, the captive portal, devices, sessions, reports |
 | `apps/job-worker` | Scheduled jobs (all times Khartoum, UTC+2): voucher lifecycle (every minute), stale-session reaper (5 min), usage rollup (00:20), partition upkeep (02:10), radacct retention (03:30, dry-run by default) |
-| `apps/net-worker` | Reserved for device control (disconnecting sessions, device health). Not built yet |
-| `libs/radius` | The glue to FreeRADIUS: plan and voucher rows, code generation, lifecycle |
+| `apps/net-worker` | Talks to the routers: delivers queued disconnects and live limit changes (RADIUS Disconnect and CoA). Runs where it can reach the devices, see `docs/devices.md` |
+| `libs/radius` | The glue to FreeRADIUS and the routers: plan and voucher rows, code generation, lifecycle, the RADIUS packet codec, queued device commands |
 | `libs/payments` | Receipt and statement parsing, matching and settling (pure rules, tested) |
 | `infra/freeradius` | The FreeRADIUS image config and its end-to-end test |
 | `infra/terraform` | The GCP project: network, Cloud SQL, Redis, secrets, buckets, deploy identity |
@@ -26,7 +26,7 @@ tenant), with resellers who sell from a prepaid wallet.
 2. **Vouchers** are generated (a batch, a POS sale, or an online purchase) and made loginable in the same transaction.
 3. At the first login FreeRADIUS accepts it; the **lifecycle job** marks it ACTIVE and starts its validity clock.
 4. Accounting flows into `radacct`; a trigger keeps `voucher_usage` current as sessions close, and FreeRADIUS counts caps from it.
-5. When time, data or validity runs out the voucher is refused (by FreeRADIUS at once, by the lifecycle job in the status).
+5. When time, data or validity runs out the voucher is refused (by FreeRADIUS at once, by the lifecycle job in the status), and anyone online on it is disconnected by the net-worker. Disabling a voucher, or an admin's disconnect, does the same; editing a plan's speed updates sessions already online.
 
 Money is an append-only ledger (`Transaction`); a reseller's wallet cannot pass its credit limit (a database constraint),
 and every sale is idempotent (`Idempotency-Key`).
@@ -74,8 +74,8 @@ The environment is validated at startup and every problem is named at once.
 
 ## Not built yet
 
-- Disconnecting a live session or applying a limit change mid-session (needs `net-worker` and a path to the devices).
-- Reading receipt and statement screenshots automatically (OCR): receipts are reviewed by eye, and the parsing and matching rules are ready for it.
-- Online payment providers and webhooks.
+- Reading receipt and statement screenshots automatically (OCR): receipts are reviewed by eye, and the parsing and matching rules are ready for it. Needs real sample screenshots to tune against, which must not go in the repo.
+- Online payment providers and webhooks: needs a provider chosen.
+- Device health checks, RouterOS API management and WireGuard peer management in the net-worker (the schema has the fields).
 - The web portal, admin UI and POS app (`radius-portal-web`, `radius-pos-mobile`) are scaffolds.
-- Running FreeRADIUS itself in production (it needs UDP and a WireGuard path to the devices, so not Cloud Run).
+- Running FreeRADIUS and the net-worker in production: both need UDP and a WireGuard path to the devices, so not Cloud Run. See `docs/devices.md`.

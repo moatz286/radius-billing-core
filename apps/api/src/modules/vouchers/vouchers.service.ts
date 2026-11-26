@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService, type Prisma, type Voucher } from '@app/database';
-import { blockVouchers, createVoucherBatch, unblockVouchers } from '@app/radius';
+import { blockVouchers, createVoucherBatch, enqueueDisconnects, unblockVouchers } from '@app/radius';
 import { pageOf } from '../../common/pagination.js';
 import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -115,6 +115,7 @@ export class VouchersService {
       });
       if (count === 0) throw new ConflictException(`A ${v.status.toLowerCase()} voucher cannot be disabled`);
       await blockVouchers(tx, [v.username]);
+      await enqueueDisconnects(tx, [v.username], 'voucher-disabled', user.id);
       await this.audit.record({ tenantId: v.tenantId, actor: user.id, action: 'voucher.disable', entity: 'Voucher', entityId: v.id, meta: { code: v.username, was: v.status } }, tx);
       return presentVoucher({ ...v, status: 'DISABLED' });
     });

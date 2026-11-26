@@ -439,3 +439,45 @@ model RadacctArchive {
 
   @@map("radacct_archive")
 }
+
+// ---- Commands to network devices ----
+// The API and the job-worker write here; the net-worker, which can reach the devices, delivers.
+// An outbox, so the writers need no path to the devices and a command survives a restart.
+enum SessionCommandKind {
+  DISCONNECT // end a session (Packet of Disconnect)
+  SET_LIMITS // change a live session's limits (Change of Authorization)
+}
+
+enum SessionCommandStatus {
+  PENDING
+  CLAIMED // picked up by a worker; returns to PENDING if the worker dies
+  ACKED // the device did it
+  GONE // the device had no such session: already over, which is what was wanted
+  REJECTED // the device refused
+  FAILED // gave up after the retries
+}
+
+model SessionCommand {
+  id            String               @id @default(uuid()) @db.Uuid
+  tenantId      String               @db.Uuid
+  kind          SessionCommandKind
+  status        SessionCommandStatus @default(PENDING)
+  username      String
+  acctSessionId String
+  /// The device's tunnel address (nas.nasname).
+  nasIp         String
+  /// SET_LIMITS: { sessionTimeout?: seconds, rateLimit?: "up/down" }
+  payload       Json?
+  /// Why: admin, voucher-disabled, voucher-expired, voucher-depleted, plan-changed
+  reason        String
+  requestedBy   String
+  attempts      Int                  @default(0)
+  nextAttemptAt DateTime             @default(now()) @db.Timestamptz(6)
+  claimedAt     DateTime?            @db.Timestamptz(6)
+  lastError     String?
+  createdAt     DateTime             @default(now()) @db.Timestamptz(6)
+  finishedAt    DateTime?            @db.Timestamptz(6)
+
+  @@index([status, nextAttemptAt])
+  @@index([tenantId, createdAt])
+}

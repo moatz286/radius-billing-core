@@ -81,6 +81,7 @@ jobs:
         include:
           - { name: api, app: api, target: runner }
           - { name: job-worker, app: job-worker, target: runner }
+          - { name: net-worker, app: net-worker, target: runner }
           - { name: migrate, app: api, target: migrate }
     steps:
       - uses: actions/checkout@v4

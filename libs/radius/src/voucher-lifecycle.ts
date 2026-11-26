@@ -1,5 +1,6 @@
 import type { PrismaClient } from '@app/database';
 import { bindMac, blockVouchers, setExpiration } from './provision.js';
+import { enqueueDisconnects } from './session-commands.js';
 
 const MIB = 1024n * 1024n;
 
@@ -84,7 +85,10 @@ export async function expireVouchers(db: PrismaClient, o: LifecycleOptions = {})
   if (picked.length === 0) return { expired: 0, more: false };
   const expired = await db.$transaction(async (tx) => {
     const { count } = await tx.voucher.updateMany({ where: { id: { in: picked.map((v) => v.id) }, status: 'ACTIVE' }, data: { status: 'EXPIRED' } });
-    await blockVouchers(tx, picked.map((v) => v.username));
+    const names = picked.map((v) => v.username);
+    await blockVouchers(tx, names);
+    // Refusing the next login is not enough: whoever is online now must be cut off.
+    await enqueueDisconnects(tx, names, 'voucher-expired', 'system');
     return count;
   });
   return { expired, more: due.length > limit };
@@ -111,7 +115,9 @@ export async function depleteVouchers(db: PrismaClient, o: LifecycleOptions = {}
   if (picked.length === 0) return { depleted: 0, more: false };
   const depleted = await db.$transaction(async (tx) => {
     const { count } = await tx.voucher.updateMany({ where: { id: { in: picked.map((v) => v.id) }, status: 'ACTIVE' }, data: { status: 'DEPLETED' } });
-    await blockVouchers(tx, picked.map((v) => v.username));
+    const names = picked.map((v) => v.username);
+    await blockVouchers(tx, names);
+    await enqueueDisconnects(tx, names, 'voucher-depleted', 'system');
     return count;
   });
   return { depleted, more: over.length > limit };

@@ -1,3 +1,4 @@
+import { networkInterfaces } from 'node:os';
 import { runVoucherLifecycle } from '@app/radius';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { RadiusClient } from '../testing/radius-client.js';
@@ -19,6 +20,7 @@ describe.skipIf(!TEST_DB_URL || !HOST)('FreeRADIUS end to end', () => {
   let radius: RadiusClient;
   let plan: any;
   let seq = 0;
+  const ownAddress = Object.values(networkInterfaces()).flat().find((i) => i && i.family === 'IPv4' && !i.internal)!.address;
 
   const newCodes = async (p: any, quantity = 1) =>
     (await t.call('POST', '/voucher-batches', { token: admin.token, body: { planId: p.id, quantity } })).body.codes as string[];
@@ -78,7 +80,9 @@ describe.skipIf(!TEST_DB_URL || !HOST)('FreeRADIUS end to end', () => {
       let rows = await sessions(code);
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ acctstoptime: null, callingstationid: 'DE-AD-BE-EF-00-01', framedipaddress: '10.5.0.20' });
-      expect(rows[0].nasipaddress).toBe('10.200.1.2');
+      // The device is recorded by the address its packets came from (here, this container), not by
+      // the NAS-IP-Address the packet claims (10.200.1.2).
+      expect(rows[0].nasipaddress).toBe(ownAddress);
 
       await radius.account({ username: code, sessionId: id, type: 'interim', seconds: 120, inputOctets: 5000, outputOctets: 9000 });
       rows = await sessions(code);
@@ -139,6 +143,22 @@ describe.skipIf(!TEST_DB_URL || !HOST)('FreeRADIUS end to end', () => {
       // 2 gigaword units (2 x 4 GiB) plus 1000 octets, each way.
       await radius.account({ username: code, sessionId: id, type: 'stop', seconds: 10, inputOctets: 1000, outputOctets: 1000, gigawords: 2 });
       expect(Number((await usage(code)).closedOctets)).toBe(2 * (2 * 2 ** 32 + 1000));
+    });
+  });
+
+  describe('ending a live session', () => {
+    it('finds a session FreeRADIUS recorded, and queues its disconnect when the voucher is disabled', async () => {
+      // Register this machine as the device that carried the session.
+      await t.db.nasDevice.create({ data: { tenantId: (await t.db.tenant.findFirstOrThrow({ where: { slug: 'fr' } })).id, nasname: ownAddress, tunnelIp: ownAddress, shortname: 'e2e', secret: 'testing123', wgPublicKey: 'e2e-key' } });
+      const [code] = await newCodes(plan);
+      const id = sessionId();
+      await radius.account({ username: code, sessionId: id, type: 'start' });
+      await t.call('POST', `/vouchers/${code}/disable`, { token: admin.token });
+      const queued = await t.db.sessionCommand.findMany({ where: { username: code } });
+      expect(queued).toHaveLength(1);
+      expect(queued[0]).toMatchObject({ kind: 'DISCONNECT', status: 'PENDING', nasIp: ownAddress, reason: 'voucher-disabled' });
+      // The router names the session by the Acct-Session-Id it sent in its own accounting.
+      expect(queued[0].acctSessionId).toBe(id);
     });
   });
 

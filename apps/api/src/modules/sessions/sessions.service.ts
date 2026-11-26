@@ -1,5 +1,7 @@
 import { Injectable } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { DatabaseService, Prisma } from '@app/database';
+import { enqueueDisconnectForSession } from '@app/radius';
 import { pageSchema } from '../../common/pagination.js';
 import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js';
 import type { AuthUser } from '../auth/auth-user.js';
@@ -15,6 +17,13 @@ export const listSessionsSchema = z.object({
   username: z.string().trim().min(1).max(40).toUpperCase().optional(),
 });
 export type ListSessions = z.infer<typeof listSessionsSchema>;
+
+export const listCommandsSchema = z.object({
+  limit: pageSchema.shape.limit,
+  tenantId: z.uuid().optional(),
+  status: z.enum(['PENDING', 'CLAIMED', 'ACKED', 'GONE', 'REJECTED', 'FAILED']).optional(),
+});
+export type ListCommands = z.infer<typeof listCommandsSchema>;
 
 interface Row {
   id: string; username: string | null; nas: string; nasName: string | null; startedAt: Date; updatedAt: Date | null;
@@ -67,5 +76,32 @@ export class SessionsService {
       terminateCause: r.terminateCause,
     }));
     return { items, nextCursor: rows.length > q.limit ? items[items.length - 1].id : null };
+  }
+
+  /**
+   * Asks the device to end an online session. The request is queued and delivered by the net-worker,
+   * so this answers at once; the command's status says whether the device did it.
+   */
+  async disconnect(user: AuthUser, radacctId: string) {
+    const tenantId = user.role === 'SUPER_ADMIN' ? null : tenantScope(user);
+    const [visible] = await this.db.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM radacct a JOIN nas n ON n.nasname = host(a.nasipaddress)
+      WHERE a.radacctid = ${radacctId}::bigint AND a.acctstoptime IS NULL
+        AND (${tenantId}::uuid IS NULL OR n."tenantId" = ${tenantId}::uuid)`;
+    if (visible.n === 0) throw new NotFoundException('No such session online');
+    const id = await this.db.$transaction((tx) => enqueueDisconnectForSession(tx, { radacctId, reason: 'admin', requestedBy: user.id }));
+    if (!id) throw new ConflictException('A disconnect for this session is already queued, or its device is not registered');
+    return { commandId: id, status: 'PENDING' };
+  }
+
+  async commands(user: AuthUser, q: ListCommands) {
+    const where: Prisma.SessionCommandWhereInput = {};
+    if (!(user.role === 'SUPER_ADMIN' && !q.tenantId)) where.tenantId = tenantScope(user, q.tenantId);
+    if (q.status) where.status = q.status;
+    const rows = await this.db.sessionCommand.findMany({ where, orderBy: { createdAt: 'desc' }, take: q.limit });
+    return rows.map((c) => ({
+      id: c.id, kind: c.kind, status: c.status, voucher: c.username, reason: c.reason, attempts: c.attempts,
+      lastError: c.lastError, createdAt: c.createdAt, finishedAt: c.finishedAt,
+    }));
   }
 }

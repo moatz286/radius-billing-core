@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService, type Plan } from '@app/database';
-import { syncPlanGroup } from '@app/radius';
+import { enqueueLimitChange, syncPlanGroup } from '@app/radius';
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { tenantScope } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -76,6 +76,10 @@ export class PlansService {
       const plan = await tx.plan.update({ where: { id }, data: changes });
       // Everyone on the plan follows at once: the group rows are shared.
       await syncPlanGroup(tx, plan.radiusGroup, plan);
+      // New logins get the new speed from FreeRADIUS; people already online are told now.
+      if (plan.upKbps !== existing.upKbps || plan.downKbps !== existing.downKbps) {
+        await enqueueLimitChange(tx, plan.id, { rateLimit: `${plan.upKbps}k/${plan.downKbps}k` }, 'plan-changed', user.id);
+      }
       await this.audit.record(
         { tenantId: existing.tenantId, actor: user.id, action: 'plan.update', entity: 'Plan', entityId: id, meta: { changed: Object.keys(changes) } },
         tx,
