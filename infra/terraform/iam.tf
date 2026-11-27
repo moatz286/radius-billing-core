@@ -166,20 +166,9 @@ resource "google_artifact_registry_repository_iam_member" "portal_deploy_push" {
   member     = "serviceAccount:${google_service_account.portal_deploy.email}"
 }
 
-# run.admin (it must set public access), restricted by condition to services named radius-portal-*.
-resource "google_project_iam_member" "portal_deploy_run_admin" {
-  project = var.project_id
-  role    = "roles/run.admin"
-  member  = "serviceAccount:${google_service_account.portal_deploy.email}"
-
-  condition {
-    title       = "portal-services-only"
-    description = "Only Cloud Run services whose name starts with radius-portal-"
-    expression  = "resource.type == 'run.googleapis.com/Service' && (resource.name.startsWith('projects/${var.project_id}/locations/${var.region}/services/radius-portal-') || resource.name.startsWith('namespaces/${var.project_id}/services/radius-portal-'))"
-  }
-}
-
-# Cloud Run looks the service up before it exists, and listing needs a project-level read.
+# Deploy rights are granted per service in portal.tf. A project-wide grant restricted by a name
+# condition was refused by Cloud Run when creating a service, so the services are created there.
+# Read-only, project-wide: gcloud run deploy looks the service up first.
 resource "google_project_iam_member" "portal_deploy_run_viewer" {
   project = var.project_id
   role    = "roles/run.viewer"
