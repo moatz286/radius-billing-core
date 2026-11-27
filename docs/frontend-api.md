@@ -1,0 +1,173 @@
+# API reference for the frontends (admin dashboard and POS)
+
+Base URL: the API (`https://radius-api-staging-….run.app` on staging). JSON in and out, except where a CSV or an
+image is named. Money is a **string** with two decimals (`"1500.00"`). Times are ISO 8601 in UTC, except the CSV
+export, which is Khartoum time. A "Khartoum day" parameter is `YYYY-MM-DD` and means that calendar day in Khartoum.
+
+Send `Authorization: Bearer <accessToken>` on everything except the public portal and payment endpoints.
+A sale or adjustment needs an `Idempotency-Key` header (8-100 characters of letters, digits and `. _ : -`): a retry
+with the same key and the same body returns the original result instead of doing it twice.
+
+## Errors
+
+Every error is `{ "statusCode": 409, "error": "Conflict", "message": "…English text…", "code": "SOME_CODE" }`.
+**Switch on `code`, never on `message`.** Validation errors (400) have no `code`; they name the bad field in `message`.
+
+| code | status | when | extra fields |
+|---|---|---|---|
+| `WALLET_INSUFFICIENT` | 402 | the sale would take the reseller past their credit limit | `available` (money) |
+| `IDEMPOTENCY_KEY_REUSED` | 409 | the same `Idempotency-Key` was used for a different sale or adjustment | |
+| `TENDER_TOO_LOW` | 400 | cash received is less than the price | `retailTotal`, `received` |
+| `SALE_ALREADY_REFUNDED` | 409 | refunding a sale that was already refunded | |
+| `REFUND_VOUCHERS_IN_USE` | 409 | refunding a sale whose vouchers were already used | |
+| `RECEIPT_ALREADY_PENDING` | 409 | a receipt is already waiting for review on this payment | |
+| `RECEIPT_TOO_MANY` | 409 | five receipts were already uploaded for this payment | |
+| `RECEIPT_DUPLICATE_TRX` | 409 | this Trx. ID or this image already backs another payment | |
+| `PAYMENT_ALREADY_COMPLETE` | 409 | uploading to a payment that is already paid | |
+| `PAYMENT_NOT_OPEN` | 409 | the payment changed state while the receipt was uploading | |
+| `PAYMENT_EXPIRED` | 410 | the payment's time ran out | |
+| `SESSION_ALREADY_QUEUED` | 409 | a disconnect for this session is already waiting (or its device is not registered) | |
+| `SHIFT_ALREADY_OPEN` | 409 | opening a shift while one is open | `shiftId` of the open one |
+| `SHIFT_CLOSED` | 409 | closing a shift that is already closed | |
+| `NO_OPEN_SHIFT` | 404 | `GET /pos/shifts/current` with no open shift | |
+
+New codes may be added; existing ones are not renamed.
+
+## Auth
+
+`POST /auth/login` `{ "email", "password" }` →
+```json
+{ "accessToken": "eyJ…", "tokenType": "Bearer", "expiresIn": 43200, "expiresAt": "2026-11-28T06:00:00.000Z",
+  "user": { "id": "…", "role": "TENANT_ADMIN", "tenantId": "…", "resellerId": null, "email": "a@b.c", "locale": "ar" } }
+```
+`expiresIn` is **seconds** from now (OAuth's `expires_in`). There is no refresh token: sign in again when it expires.
+Roles are read from the database on every request, never from the token.
+
+`POST /auth/logout` (any signed-in user) → `{ "revoked": true }`. The token sent stops working at once (401 from then
+on). Other tokens of the same user, such as another browser, keep working. Call it on "Sign out", then drop the token.
+
+## Point of sale
+
+### `POST /pos/sales`
+Reseller: sells from the wallet. Tenant admin (and super admin, for the plan's tenant): sells **directly**, with no
+wallet and no debit; the ledger row has no reseller and records the retail price as revenue.
+
+```json
+{ "planId": "…", "quantity": 2, "layout": "T80", "tender": { "method": "CASH", "received": "3000" } }
+```
+`layout` (`A4`, `T58`, `T80`; default `T80`) and `tender` are optional. `received` must be at least the price
+(`price x quantity`, before any reseller discount), else 400 `TENDER_TOO_LOW`. → 201:
+```json
+{ "transactionId": "…", "batchId": "…", "total": "1800.00", "retailTotal": "2000.00",
+  "tender": { "method": "CASH", "received": "3000.00", "change": "1000.00" },
+  "balance": "98200.00", "layout": "T80", "shiftId": "…",
+  "plan": { "id": "…", "code": "WEEK", "name": "Weekly", "price": "1000.00" },
+  "codes": ["ABCD2345", "EFGH6789"] }
+```
+- `total` is what left the wallet (`"0.00"` and `balance: null` for an admin's direct sale).
+- `retailTotal` is price x quantity. `tender` is `null` when none was given.
+- `shiftId` is the user's open shift, or `null`.
+- `codes` are sorted. A retry with the same key **and the same body** returns the same sale with `"replayed": true`;
+  the same key with a different plan, quantity or tender is 409 `IDEMPOTENCY_KEY_REUSED`.
+
+### `POST /sales/:transactionId/refund` (tenant admin)
+Works for wallet sales (credits the wallet) and direct sales (nothing to credit; `balanceAfter` is `null`).
+Counts against the shift that made the sale. → the REFUND transaction (below).
+
+### `GET /transactions`
+Query: `limit`, `cursor`, `type`, `resellerId`, `tenantId` (super admin), and **`userId`**: only the rows that user made.
+A tenant admin may use any user of the tenant; a reseller may use only their own id (anything else is 403) and always
+sees only their own reseller's rows. → `{ "items": [Transaction], "nextCursor": "…" | null }`
+```json
+{ "id": "…", "type": "VOUCHER_SALE", "status": "SUCCEEDED", "amount": "-1800.00", "balanceAfter": "98200.00",
+  "resellerId": "…", "batchId": "…", "createdBy": "<user id>", "shiftId": "…", "createdAt": "…",
+  "meta": { "planId": "…", "planCode": "WEEK", "quantity": 2, "unitPrice": "1000.00", "discountPct": "10.00",
+            "retailTotal": "2000.00", "walletCost": "1800.00", "direct": false,
+            "tender": { "method": "CASH", "received": "3000.00", "change": "1000.00" } } }
+```
+`createdBy` is set on sales, adjustments, refunds and top-ups; it is `null` on older rows and on online sales.
+A reseller's `amount` is the wallet debit; an admin's direct sale carries the retail price.
+A REFUND's `meta` has `refundOf` and `retailRefunded`.
+
+## Shifts (seller policy; tenant users only)
+
+A user has at most one open shift. Sales made while it is open link to it. All money is a string.
+
+- `POST /pos/shifts/open` `{ "openingFloat": "500", "notes": "…" }` (both optional; float defaults to `"0"`) → 201 a Shift.
+  A second open is 409 `SHIFT_ALREADY_OPEN`.
+- `POST /pos/shifts/:id/close` `{ "countedCash": "2950", "notes": "…" }` → 201 the closed Shift.
+  The owner or a tenant admin may close it. Closing twice is 409 `SHIFT_CLOSED`.
+- `GET /pos/shifts/current` → the user's open Shift, or 404 `NO_OPEN_SHIFT`.
+- `GET /pos/shifts/:id` → a Shift (your own; an admin may read any in the tenant).
+- `GET /pos/shifts?status=OPEN|CLOSED&userId=&from=&to=&limit=&cursor=` → `{ items: [Shift], nextCursor }`, newest first.
+  `from`/`to` are Khartoum days by when the shift opened. A cashier sees only their own (another `userId` is 403);
+  an admin sees the tenant's; a super admin must pass `tenantId`.
+
+```json
+{ "id": "…", "status": "CLOSED", "openedAt": "…", "closedAt": "…", "notes": null,
+  "cashier": { "id": "…", "email": "kiosk@x.test", "resellerName": "Kiosk One" },
+  "openingFloat": "1000.00",
+  "totals": { "salesCount": 1, "vouchersSold": 2, "retailTotal": "2000.00", "walletCost": "1800.00",
+              "refundCount": 0, "refunds": "0.00", "cashTotal": "2000.00", "cashRefunds": "0.00" },
+  "expectedCash": "3000.00", "countedCash": "2950.00", "variance": "-50.00" }
+```
+- `retailTotal` is what customers were charged; `walletCost` what the sales cost the wallet (`"0.00"` for an admin).
+- `refunds` is the retail value refunded for sales of this shift; `cashTotal` is cash taken (handed over less change)
+  and `cashRefunds` the part of the refunds that were cash sales.
+- `expectedCash` = `openingFloat + cashTotal - cashRefunds`. While open it is live; at close it is **frozen**. A refund
+  made after closing shows in `totals` but does not change `expectedCash`, `countedCash` or `variance`.
+- `variance` = `countedCash - expectedCash` (`null` until closed): negative means the till is short.
+
+## Vouchers
+
+`GET /vouchers` (`status`, `planId`, `batchId`, `resellerId`, `q` = code prefix, `limit`, `cursor`) items now carry the
+names, so no second lookup is needed:
+```json
+{ "id": "…", "code": "ABCD2345", "status": "UNUSED", "planId": "…", "planCode": "WEEK", "planName": "Weekly",
+  "batchId": "…", "resellerId": "…", "resellerName": "Kiosk One", "soldAt": null, "activatedAt": null,
+  "expiresAt": null, "createdAt": "…" }
+```
+`resellerName` is `null` for stock with no reseller. The same fields are on `GET /vouchers/:code` and the disable/enable replies.
+
+`GET /vouchers/export` (tenant admin; 10 a minute per user): the same filters (no paging) → `text/csv; charset=utf-8`,
+`Content-Disposition: attachment; filename="vouchers-2026-11-27.csv"`. Starts with a UTF-8 byte order mark; header
+`Code,Status,Plan code,Plan,Reseller,Batch,Sold at,Activated at,Expires at,Created at`; dates `2026-11-27 14:05:09` in
+Khartoum time; text that a spreadsheet could run as a formula is prefixed with `'`. Fetch it with the bearer header
+and save the response body as a file (a plain link cannot send the header).
+
+## Payment receipts (tenant admin)
+
+`GET /payments/receipts` — query: `decision` = `PENDING` (default) | `APPROVED` | `REJECTED` | `ALL`, `from`/`to`
+(Khartoum days, by upload time), `trxId` (11 digits; Arabic-Indic digits accepted), `limit`, `cursor`, `tenantId`
+(super admin). Waiting receipts are oldest first (the queue); every other view is newest first. Items:
+```json
+{ "id": "…", "claimedTrxId": "20000000001", "decision": "APPROVED", "rejectReason": null,
+  "checks": [{ "code": "amount_exact", "result": "pass", "detail": "…" }], "parsed": { },
+  "uploadedAt": "…", "reviewedAt": "…", "reviewedBy": "<user id>",
+  "imageUrl": "/payments/receipts/<id>/image",
+  "plan": { "id": "…", "code": "WEEK", "name": "Weekly" }, "customerMac": "AA:BB:CC:DD:EE:01",
+  "reference": { "id": "…", "code": "K7M2QX", "kind": "ONLINE_SALE", "amount": "1500.00", "status": "PAID", "expiresAt": "…" } }
+```
+`plan` and `customerMac` are `null` for top-ups and for purchases made without a hotspot hand-over.
+`reviewedBy` is a user id, or `"system"` for an automatic settlement.
+
+## Reseller top-up (what the POS needs)
+
+1. `POST /wallet/topups` (a reseller) `{ "amount": "2500.50" }` → 201
+```json
+{ "id": "<payment id>", "code": "K7M2QX", "amount": "2500.50", "kind": "TOPUP", "status": "OPEN",
+  "expiresAt": "2026-11-27T15:00:00.000Z", "payTo": { "account": "1000 2000 3000 0001", "title": "Shop Internet" } }
+```
+   The reseller pays `amount` exactly to `payTo.account` through Bankak and keeps the 11-digit Trx. ID.
+   409 if the provider has not set a receiving account yet; 400 for a non-positive amount or a non-reseller.
+2. `POST /payments/:id/receipt?trxId=<11 digits>`: the body is the screenshot itself (`Content-Type: image/jpeg`,
+   `image/png` or `image/webp`, at most 5 MB). No sign-in needed: the payment id is the secret. → `{ "receiptId", "status": "PAID" | "AWAITING_REVIEW" }`.
+   Errors: `RECEIPT_ALREADY_PENDING`, `RECEIPT_TOO_MANY`, `RECEIPT_DUPLICATE_TRX`, `PAYMENT_EXPIRED`, `PAYMENT_ALREADY_COMPLETE`.
+3. Poll `GET /payments/:id/status` (public; every 5 s while waiting) →
+   `{ "id", "code", "amount", "kind": "TOPUP", "status", "expiresAt", "rejectReason"? }` where `status` is `OPEN`,
+   `AWAITING_REVIEW`, `PAID`, `EXPIRED` or `CANCELLED`. `rejectReason` appears after a rejection, and the payment returns to `OPEN` so the
+   reseller can upload again until it expires. When `PAID`, read the new balance from `GET /wallet`.
+
+## Devices
+
+See `devices.md`: `POST /nas`, `PATCH /nas/:id`, `POST /nas/:id/rotate-secret`, health and the router set-up script.

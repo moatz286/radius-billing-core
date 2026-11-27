@@ -320,7 +320,7 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
       expect((await t.db.reseller.findUniqueOrThrow({ where: { id: r.id } })).balance.toFixed(2)).toBe('2600.50');
       const wallet = (await t.call('GET', '/wallet', { token: r.token })).body;
       expect(wallet.balance).toBe('2600.50');
-      expect(wallet.recent[0]).toMatchObject({ type: 'TOPUP', amount: '2500.50', balanceAfter: '2600.50', status: 'SUCCEEDED' });
+      expect(wallet.recent[0]).toMatchObject({ type: 'TOPUP', amount: '2500.50', balanceAfter: '2600.50', status: 'SUCCEEDED', createdBy: r.userId });
       // Approving twice must not credit twice.
       await t.call('POST', `/payments/receipts/${up.receiptId}/approve`, { token: admin.token });
       expect((await t.db.reseller.findUniqueOrThrow({ where: { id: r.id } })).balance.toFixed(2)).toBe('2600.50');

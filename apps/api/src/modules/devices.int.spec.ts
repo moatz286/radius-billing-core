@@ -95,6 +95,40 @@ describe.skipIf(!TEST_DB_URL)('device health and provisioning', () => {
     });
   });
 
+  describe('response shapes (what the frontend can rely on)', () => {
+    const SECRET_FIELDS = ['radiusSecret', 'routerosScript', 'missingSettings', 'note'];
+    const shape = (o: Record<string, unknown>) => Object.keys(o).filter((k) => !SECRET_FIELDS.includes(k)).sort();
+
+    it('returns the same device fields from create, get, update and the list, with health in each', async () => {
+      const created = await make({ apiUser: 'billing', apiPassword: 'pw' });
+      const got = (await t.call('GET', `/nas/${created.id}`, { token: adminA.token })).body;
+      const patched = (await t.call('PATCH', `/nas/${created.id}`, { token: adminA.token, body: { shortname: 'Renamed', apiPort: 8730 } })).body;
+      const listed = (await t.call('GET', '/nas', { token: adminA.token })).body.find((d: any) => d.id === created.id);
+      expect(shape(created)).toEqual(shape(got));
+      expect(shape(patched)).toEqual(shape(got));
+      expect(shape(listed)).toEqual(shape(got));
+      expect(patched).toMatchObject({ shortname: 'Renamed', apiPort: 8730, hasApiPassword: true, health: { status: 'unknown' } });
+      expect(created.health).toEqual({ status: 'unknown', reason: 'no_data' });
+    });
+
+    it('shows the RADIUS secret only when a device is made or its secret rotated, never again', async () => {
+      const d = await make();
+      expect(d.radiusSecret).toBeTruthy();
+      const patched = (await t.call('PATCH', `/nas/${d.id}`, { token: adminA.token, body: { description: 'x' } })).body;
+      const got = (await t.call('GET', `/nas/${d.id}`, { token: adminA.token })).body;
+      const listed = (await t.call('GET', '/nas', { token: adminA.token })).body.find((x: any) => x.id === d.id);
+      for (const body of [patched, got, listed]) expect(JSON.stringify(body)).not.toContain(d.radiusSecret);
+      const rotated = (await t.call('POST', `/nas/${d.id}/rotate-secret`, { token: adminA.token })).body;
+      expect(Object.keys(rotated).sort()).toEqual(['id', 'missingSettings', 'radiusSecret', 'routerosScript']);
+      expect(rotated.radiusSecret).not.toBe(d.radiusSecret);
+    });
+
+    it('does not let the tunnel address change: that is a different device', async () => {
+      const d = await make();
+      expect((await t.call('PATCH', `/nas/${d.id}`, { token: adminA.token, body: { tunnelIp: '10.9.9.9' } })).status).toBe(400);
+    });
+  });
+
   describe('provisioning', () => {
     it('gives the set-up script, with the RADIUS secret, when a router is added', async () => {
       const d = await make({ apiUser: 'billing', apiPassword: 'pw' });

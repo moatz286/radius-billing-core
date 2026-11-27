@@ -129,7 +129,7 @@ export class PaymentsApiService {
     const tenant = await this.db.tenant.findUniqueOrThrow({ where: { id: tenantId } });
     const config = readPaymentConfig(tenant.settings);
     if (!config.toAccount) throw new ConflictException('The provider has not set a receiving account yet');
-    const ref = await this.createReference({ tenantId, resellerId, type: 'TOPUP', amount: new Decimal(amount), ttlMinutes: config.referenceTtlMinutes });
+    const ref = await this.createReference({ tenantId, resellerId, type: 'TOPUP', amount: new Decimal(amount), ttlMinutes: config.referenceTtlMinutes, createdBy: user.id });
     return { ...ref, payTo: { account: config.toAccount, title: config.accountTitle } };
   }
 
@@ -140,6 +140,7 @@ export class PaymentsApiService {
     amount: Decimal;
     ttlMinutes: number;
     portalContext?: Prisma.InputJsonValue;
+    createdBy?: string;
   }) {
     const expiresAt = new Date(Date.now() + o.ttlMinutes * 60_000);
     for (let attempt = 0; ; attempt++) {
@@ -154,6 +155,7 @@ export class PaymentsApiService {
               amount: o.amount,
               idempotencyKey: `ref:${randomUUID()}`,
               portalContext: o.portalContext,
+              createdBy: o.createdBy ?? null,
             },
           });
           const ref = await tx.paymentReference.create({

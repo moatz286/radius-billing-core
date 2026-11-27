@@ -11,6 +11,45 @@ Both directions run over the device's WireGuard tunnel. The device's **tunnel ad
 everywhere: it is the `nas` table's `nasname`, the address FreeRADIUS matches clients by, and the address
 the net-worker sends to.
 
+## The device endpoints (final)
+
+All need a tenant admin (a super admin names `tenantId`). A device is **never** returned with its RADIUS secret or its
+router password, except the one-time `radiusSecret` below.
+
+**`POST /nas`** (201)
+```json
+{ "shortname": "Branch router", "tunnelIp": "10.200.1.2", "wgPublicKey": "<44 base64 chars>",
+  "description": "Omdurman", "apiUser": "billing", "apiPassword": "router-password", "apiPort": 8729 }
+```
+`shortname`, `tunnelIp` and `wgPublicKey` are required; the rest are optional (`apiPassword` needs `apiUser`; `apiPort`
+defaults to 8729). 409 if the tunnel address or the WireGuard key is already registered. Response: the device (below)
+plus **`radiusSecret`** (shown only now), **`routerosScript`** (the set-up script with that secret in it),
+`missingSettings` (server settings the script still shows as `<placeholders>`) and a `note`.
+
+**The device** (also from `GET /nas`, `GET /nas/:id` and `PATCH`):
+```json
+{ "id": 7, "tenantId": "…", "shortname": "Branch router", "tunnelIp": "10.200.1.2", "wgPublicKey": "…",
+  "description": "Omdurman", "apiUser": "billing", "hasApiPassword": true, "apiPort": 8729, "isActive": true,
+  "lastSeenAt": null,
+  "health": { "status": "unknown", "reason": "no_data" }, "lastAccountingAt": null, "openSessions": 0, "failedCommands": 0,
+  "probe": { "at": null, "ok": null, "error": null, "version": null, "board": null, "uptimeSeconds": null, "cpuLoad": null } }
+```
+`health.status` is `online`, `degraded`, `offline`, `unknown` or `disabled` (see Health below); `health.reason` is a code to translate.
+
+**`PATCH /nas/:id`** (200, the device above). Any of `shortname`, `description` (nullable), `apiUser` (nullable),
+`apiPassword` (nullable: `null` removes it), `apiPort`, `wgPublicKey`, `isActive`. At least one. **`tunnelIp` cannot be
+changed** (it is the device's identity: add a new device instead). Switching `isActive` off removes its tunnel peer and
+RADIUS client within about a minute.
+
+**`POST /nas/:id/rotate-secret`** (200)
+```json
+{ "id": 7, "radiusSecret": "<24 characters>", "routerosScript": "# …", "missingSettings": [] }
+```
+The old secret stops working when FreeRADIUS picks up the change (within about a minute). Put the new one on the router.
+This is the only way to see a secret again: there is no endpoint that reads one.
+
+**`GET /nas/:id/provision`** → `{ "routerosScript", "missingSettings" }`, the script with `<RADIUS shared secret>` in place of the secret.
+
 ## Register a device
 
 `POST /nas` with the device's tunnel address and WireGuard public key. The response shows the RADIUS

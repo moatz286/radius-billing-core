@@ -80,7 +80,7 @@ export class NasService {
         });
         await this.audit.record({ tenantId, actor: user.id, action: 'nas.create', entity: 'NasDevice', entityId: String(nas.id), meta: { tunnelIp: nas.tunnelIp, shortname: nas.shortname } }, tx);
         const { script, missing } = routerScript(nas, provisionSettings(), secret);
-        return { ...presentNas(nas), radiusSecret: secret, routerosScript: script, missingSettings: missing, note: 'FreeRADIUS reads devices when it starts or reloads; the secret is shown only now.' };
+        return { ...presentNas(nas, (await this.activity([nas])).get(nas.id)!), radiusSecret: secret, routerosScript: script, missingSettings: missing, note: 'FreeRADIUS reads devices when it starts or reloads; the secret is shown only now.' };
       });
     } catch (e) {
       if (isUniqueViolation(e, 'wgPublicKey')) throw new ConflictException('This WireGuard key is already registered');
@@ -151,11 +151,12 @@ export class NasService {
     const data: Prisma.NasDeviceUpdateInput = { ...rest };
     if (apiPassword !== undefined) data.apiPassEnc = apiPassword === null ? null : this.encrypt(apiPassword);
     try {
-      return await this.db.$transaction(async (tx) => {
-        const nas = await tx.nasDevice.update({ where: { id }, data });
+      const nas = await this.db.$transaction(async (tx) => {
+        const updated = await tx.nasDevice.update({ where: { id }, data });
         await this.audit.record({ tenantId: existing.tenantId, actor: user.id, action: 'nas.update', entity: 'NasDevice', entityId: String(id), meta: { changed: Object.keys(changes) } }, tx);
-        return presentNas(nas);
+        return updated;
       });
+      return presentNas(nas, (await this.activity([nas])).get(nas.id)!);
     } catch (e) {
       if (isUniqueViolation(e)) throw new ConflictException('This WireGuard key is already registered');
       throw e;
