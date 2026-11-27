@@ -175,7 +175,7 @@ resource "google_project_iam_member" "portal_deploy_run_admin" {
   condition {
     title       = "portal-services-only"
     description = "Only Cloud Run services whose name starts with radius-portal-"
-    expression  = "resource.type == 'run.googleapis.com/Service' && resource.name.startsWith('projects/${var.project_id}/locations/${var.region}/services/radius-portal-')"
+    expression  = "resource.type == 'run.googleapis.com/Service' && (resource.name.startsWith('projects/${var.project_id}/locations/${var.region}/services/radius-portal-') || resource.name.startsWith('namespaces/${var.project_id}/services/radius-portal-'))"
   }
 }
 
