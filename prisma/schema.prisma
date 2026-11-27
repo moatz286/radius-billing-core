@@ -97,7 +97,15 @@ model NasDevice {
   apiUser     String?
   apiPassEnc  String?                      // AES-256-GCM
   apiPort     Int     @default(8729)
-  lastSeenAt  DateTime?
+  lastSeenAt  DateTime?                    // last time the router answered a probe (the net-worker writes it)
+  // The net-worker's latest look at the router over its API (see docs/devices.md).
+  lastProbeAt   DateTime?
+  probeOk       Boolean?
+  probeError    String?
+  rosVersion    String?
+  boardName     String?
+  uptimeSeconds Int?
+  cpuLoad       Int?
   isActive    Boolean @default(true)
   // Columns of FreeRADIUS' stock nas table; client_query selects `server`.
   ports       Int?

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Header, Param, Patch, Post, Query } from '@nestjs/common';
 import { CurrentUser } from '@nestjs/authentication';
 import { Can } from '@nestjs/authorization';
 import { z } from 'zod';
@@ -23,6 +23,22 @@ export class NasController {
   @Get()
   list(@CurrentUser() user: AuthUser, @Query({ schema: listNasSchema }) query: ListNas) {
     return this.nas.list(user, query);
+  }
+
+  /** The hub's WireGuard peers, as text to append to its interface config. Platform operator only. */
+  @Can(AccessPolicy, 'superAdmin')
+  @Header('Content-Type', 'text/plain; charset=utf-8')
+  @Header('Cache-Control', 'private, no-store')
+  @Get('wireguard/hub-peers')
+  hubPeers() {
+    return this.nas.hubPeersText();
+  }
+
+  @Can(AccessPolicy, 'tenantAdmin')
+  @Header('Cache-Control', 'private, no-store')
+  @Get(':id/provision')
+  provision(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: number) {
+    return this.nas.provision(user, id);
   }
 
   @Can(AccessPolicy, 'tenantAdmin')

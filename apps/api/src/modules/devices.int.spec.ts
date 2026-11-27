@@ -1,0 +1,139 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { TEST_DB_URL, startTestApp, type TestApp } from '../testing/test-app.js';
+
+const WG = (n: number) => `${String(n).padStart(43, 'A')}=`;
+let n = 0;
+const body = (o: Record<string, unknown> = {}) => ({ shortname: `Router ${++n}`, tunnelIp: `10.200.7.${n + 1}`, wgPublicKey: WG(100 + n), ...o });
+
+describe.skipIf(!TEST_DB_URL)('device health and provisioning', () => {
+  let t: TestApp;
+  let tenantA: { id: string };
+  let tenantB: { id: string };
+  let adminA: { token: string };
+  let adminB: { token: string };
+  let root: { token: string };
+
+  beforeAll(async () => {
+    process.env.WG_HUB_PUBLIC_KEY = `${'H'.repeat(43)}=`;
+    process.env.WG_HUB_ENDPOINT = 'hub.example.com:51820';
+    process.env.WG_HUB_TUNNEL_IP = '10.200.0.1';
+    t = await startTestApp('radius_api_devices_test');
+    tenantA = await t.tenant('dev-a');
+    tenantB = await t.tenant('dev-b');
+    adminA = await t.user({ role: 'TENANT_ADMIN', tenantId: tenantA.id });
+    adminB = await t.user({ role: 'TENANT_ADMIN', tenantId: tenantB.id });
+    root = await t.user({ role: 'SUPER_ADMIN' });
+  }, 180_000);
+  afterAll(() => {
+    delete process.env.WG_HUB_PUBLIC_KEY;
+    delete process.env.WG_HUB_ENDPOINT;
+    delete process.env.WG_HUB_TUNNEL_IP;
+    return t?.close();
+  });
+
+  const make = async (o: Record<string, unknown> = {}) => (await t.call('POST', '/nas', { token: adminA.token, body: body(o) })).body;
+  const health = async (id: number) => (await t.call('GET', `/nas/${id}`, { token: adminA.token })).body;
+  const accounting = (ip: string, minutesAgo: number, stopped = false) =>
+    t.db.$executeRawUnsafe(
+      `INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, acctstarttime, acctupdatetime, acctstoptime) VALUES ($1, $1, 'u', $2::inet, now() - interval '${minutesAgo} minutes', now() - interval '${minutesAgo} minutes', ${stopped ? "now()" : 'NULL'})`,
+      `s-${Math.random()}`, ip,
+    );
+
+  describe('health', () => {
+    it('is unknown for a router nothing has been heard from', async () => {
+      const d = await make();
+      expect((await health(d.id)).health).toEqual({ status: 'unknown', reason: 'no_data' });
+    });
+    it('is online from recent accounting, and counts the open sessions', async () => {
+      const d = await make();
+      await accounting(d.tunnelIp, 2);
+      await accounting(d.tunnelIp, 3);
+      await accounting(d.tunnelIp, 4, true);
+      const h = await health(d.id);
+      expect(h.health).toEqual({ status: 'online', reason: 'accounting_recent' });
+      expect(h.openSessions).toBe(2);
+      expect(h.lastAccountingAt).not.toBeNull();
+    });
+    it("does not count another router's accounting", async () => {
+      const a = await make();
+      const b = await make();
+      await accounting(b.tunnelIp, 1);
+      expect((await health(a.id)).health.status).toBe('unknown');
+    });
+    it('follows what the net-worker last found by probing', async () => {
+      const d = await make({ apiUser: 'billing', apiPassword: 'pw' });
+      await t.db.nasDevice.update({ where: { id: d.id }, data: { lastProbeAt: new Date(), probeOk: true, rosVersion: '7.15', boardName: 'hAP', uptimeSeconds: 5, cpuLoad: 12 } });
+      let h = await health(d.id);
+      expect(h.health).toEqual({ status: 'online', reason: 'probe_ok' });
+      expect(h.probe).toMatchObject({ ok: true, version: '7.15', board: 'hAP', uptimeSeconds: 5, cpuLoad: 12 });
+      await t.db.nasDevice.update({ where: { id: d.id }, data: { cpuLoad: 97 } });
+      expect((await health(d.id)).health).toEqual({ status: 'degraded', reason: 'high_cpu' });
+      await t.db.nasDevice.update({ where: { id: d.id }, data: { probeOk: false, probeError: 'No answer within 5000 ms', cpuLoad: null } });
+      h = await health(d.id);
+      expect(h.health).toEqual({ status: 'offline', reason: 'probe_failed' });
+      expect(h.probe.error).toBe('No answer within 5000 ms');
+    });
+    it('is degraded when disconnects to it keep failing', async () => {
+      const d = await make();
+      await accounting(d.tunnelIp, 1);
+      await t.db.sessionCommand.create({ data: { tenantId: tenantA.id, kind: 'DISCONNECT', status: 'FAILED', username: 'u', acctSessionId: 'x', nasIp: d.tunnelIp, reason: 'admin', requestedBy: 'test', attempts: 5 } });
+      expect((await health(d.id)).health).toEqual({ status: 'degraded', reason: 'commands_failing' });
+    });
+    it('is disabled when switched off, and the list carries health for every device', async () => {
+      const d = await make();
+      await t.call('PATCH', `/nas/${d.id}`, { token: adminA.token, body: { isActive: false } });
+      const list = (await t.call('GET', '/nas', { token: adminA.token })).body;
+      expect(list.find((x: any) => x.id === d.id).health.status).toBe('disabled');
+      expect(list.every((x: any) => x.health && 'openSessions' in x)).toBe(true);
+    });
+    it("never shows another tenant's router, nor secrets", async () => {
+      const d = await make({ apiUser: 'billing', apiPassword: 'router-pass' });
+      expect((await t.call('GET', `/nas/${d.id}`, { token: adminB.token })).status).toBe(404);
+      expect((await t.call('GET', `/nas/${d.id}/provision`, { token: adminB.token })).status).toBe(404);
+      expect((await t.call('GET', '/nas', { token: adminB.token })).body).toEqual([]);
+      expect(JSON.stringify(await health(d.id))).not.toMatch(/router-pass|"secret"|apiPassEnc/);
+    });
+  });
+
+  describe('provisioning', () => {
+    it('gives the set-up script, with the RADIUS secret, when a router is added', async () => {
+      const d = await make({ apiUser: 'billing', apiPassword: 'pw' });
+      expect(d.radiusSecret).toMatch(/^[A-Za-z0-9_-]{24}$/);
+      expect(d.missingSettings).toEqual([]);
+      expect(d.routerosScript).toContain(`/radius add service=hotspot address=10.200.0.1 secret="${d.radiusSecret}" src-address=${d.tunnelIp}`);
+      expect(d.routerosScript).toContain(`endpoint-address=hub.example.com endpoint-port=51820`);
+      expect(d.routerosScript).toContain('policy=read,api');
+    });
+    it('shows the script later without the secret, and a new one after rotating', async () => {
+      const d = await make();
+      const later = (await t.call('GET', `/nas/${d.id}/provision`, { token: adminA.token })).body;
+      expect(later.routerosScript).toContain('<RADIUS shared secret>');
+      expect(later.routerosScript).not.toContain(d.radiusSecret);
+      expect(later.routerosScript).not.toContain('api-ssl'); // no API login set up
+      const rotated = (await t.call('POST', `/nas/${d.id}/rotate-secret`, { token: adminA.token })).body;
+      expect(rotated.routerosScript).toContain(`secret="${rotated.radiusSecret}"`);
+      expect(rotated.radiusSecret).not.toBe(d.radiusSecret);
+    });
+    it('names the server settings that are not set instead of inventing them', async () => {
+      const saved = process.env.WG_HUB_ENDPOINT;
+      delete process.env.WG_HUB_ENDPOINT;
+      const d = await make();
+      process.env.WG_HUB_ENDPOINT = saved;
+      expect(d.missingSettings).toEqual(['WG_HUB_ENDPOINT']);
+      expect(d.routerosScript).toContain('<hub host:port>');
+    });
+    it("lists the hub's WireGuard peers for the platform operator only", async () => {
+      const d = await make();
+      const res = await t.call('GET', '/nas/wireguard/hub-peers', { token: root.token });
+      expect(res.status).toBe(200);
+      expect(String(res.body)).toContain(`PublicKey = ${d.wgPublicKey}\nAllowedIPs = ${d.tunnelIp}/32`);
+      expect((await t.call('GET', '/nas/wireguard/hub-peers', { token: adminA.token })).status).toBe(403);
+      expect((await t.call('GET', '/nas/wireguard/hub-peers')).status).toBe(401);
+    });
+    it('leaves a switched-off router out of the hub peers', async () => {
+      const d = await make();
+      await t.call('PATCH', `/nas/${d.id}`, { token: adminA.token, body: { isActive: false } });
+      expect(String((await t.call('GET', '/nas/wireguard/hub-peers', { token: root.token })).body)).not.toContain(d.wgPublicKey);
+    });
+  });
+});

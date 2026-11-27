@@ -1,15 +1,29 @@
 import { randomBytes } from 'node:crypto';
 import { ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { CryptoService } from '@app/crypto';
-import { DatabaseService, type NasDevice, type Prisma } from '@app/database';
+import { DatabaseService, Prisma, type NasDevice } from '@app/database';
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { tenantScope } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
+import { loadEnv } from '../../config/env.js';
+import { deviceHealth, type Health } from './device-health.js';
+import { hubPeers, routerScript, type ProvisionSettings } from './provision.js';
 import type { CreateNas, ListNas, UpdateNas } from './nas.schemas.js';
 
+/** What the router set-up script needs from the server's settings. */
+export function provisionSettings(env: Pick<ReturnType<typeof loadEnv>, 'WG_HUB_PUBLIC_KEY' | 'WG_HUB_ENDPOINT' | 'WG_HUB_TUNNEL_IP' | 'RADIUS_SERVER_TUNNEL_IP'> = loadEnv()): ProvisionSettings {
+  return { hubPublicKey: env.WG_HUB_PUBLIC_KEY, hubEndpoint: env.WG_HUB_ENDPOINT, hubTunnelIp: env.WG_HUB_TUNNEL_IP, radiusTunnelIp: env.RADIUS_SERVER_TUNNEL_IP };
+}
+
+interface Activity {
+  lastAccountingAt: Date | null;
+  openSessions: number;
+  failedCommands: number;
+}
+
 /** A device as the API returns it. Neither the RADIUS secret nor the router password is ever included. */
-export function presentNas(n: NasDevice) {
+export function presentNas(n: NasDevice, live?: { health: Health } & Activity) {
   return {
     id: n.id,
     tenantId: n.tenantId,
@@ -22,6 +36,13 @@ export function presentNas(n: NasDevice) {
     apiPort: n.apiPort,
     lastSeenAt: n.lastSeenAt,
     isActive: n.isActive,
+    ...(live && {
+      health: live.health,
+      lastAccountingAt: live.lastAccountingAt,
+      openSessions: live.openSessions,
+      failedCommands: live.failedCommands,
+      probe: { at: n.lastProbeAt, ok: n.probeOk, error: n.probeError, version: n.rosVersion, board: n.boardName, uptimeSeconds: n.uptimeSeconds, cpuLoad: n.cpuLoad },
+    }),
   };
 }
 
@@ -58,7 +79,8 @@ export class NasService {
           },
         });
         await this.audit.record({ tenantId, actor: user.id, action: 'nas.create', entity: 'NasDevice', entityId: String(nas.id), meta: { tunnelIp: nas.tunnelIp, shortname: nas.shortname } }, tx);
-        return { ...presentNas(nas), radiusSecret: secret, note: 'FreeRADIUS reads devices when it starts or reloads; the secret is shown only now.' };
+        const { script, missing } = routerScript(nas, provisionSettings(), secret);
+        return { ...presentNas(nas), radiusSecret: secret, routerosScript: script, missingSettings: missing, note: 'FreeRADIUS reads devices when it starts or reloads; the secret is shown only now.' };
       });
     } catch (e) {
       if (isUniqueViolation(e, 'wgPublicKey')) throw new ConflictException('This WireGuard key is already registered');
@@ -70,11 +92,57 @@ export class NasService {
   async list(user: AuthUser, q: ListNas) {
     const where: Prisma.NasDeviceWhereInput = user.role === 'SUPER_ADMIN' && !q.tenantId ? {} : { tenantId: tenantScope(user, q.tenantId) };
     const rows = await this.db.nasDevice.findMany({ where, orderBy: [{ shortname: 'asc' }, { id: 'asc' }] });
-    return rows.map(presentNas);
+    const live = await this.activity(rows);
+    return rows.map((n) => presentNas(n, live.get(n.id)!));
   }
 
   async get(user: AuthUser, id: number) {
-    return presentNas(await this.find(user, id));
+    const nas = await this.find(user, id);
+    return presentNas(nas, (await this.activity([nas])).get(nas.id)!);
+  }
+
+  /** The set-up script for a device. The RADIUS secret is not in it (it is shown once, when made or rotated). */
+  async provision(user: AuthUser, id: number) {
+    const nas = await this.find(user, id);
+    const { script, missing } = routerScript(nas, provisionSettings(), null);
+    return { routerosScript: script, missingSettings: missing };
+  }
+
+  /** The hub's side: one WireGuard peer per active router. For the platform operator. */
+  async hubPeersText(): Promise<string> {
+    const devices = await this.db.nasDevice.findMany({ where: { isActive: true }, orderBy: { id: 'asc' }, select: { shortname: true, tunnelIp: true, wgPublicKey: true } });
+    return hubPeers(devices);
+  }
+
+  /** Health inputs for many devices in two queries: newest accounting and open sessions, failed commands. */
+  private async activity(rows: NasDevice[]): Promise<Map<number, { health: Health } & Activity>> {
+    const out = new Map<number, { health: Health } & Activity>();
+    if (rows.length === 0) return out;
+    const now = new Date();
+    const ips = [...new Set(rows.map((r) => r.nasname))];
+    const acct = await this.db.$queryRaw<{ ip: string; last: Date | null; open: number }[]>(Prisma.sql`
+      SELECT host(nasipaddress) AS ip,
+             max(coalesce(acctupdatetime, acctstarttime)) AS last,
+             (count(*) FILTER (WHERE acctstoptime IS NULL AND coalesce(acctupdatetime, acctstarttime) > now() - interval '2 hours'))::int AS open
+      FROM radacct
+      WHERE acctstarttime > now() - interval '7 days' AND host(nasipaddress) IN (${Prisma.join(ips)})
+      GROUP BY 1`);
+    const failed = await this.db.sessionCommand.groupBy({
+      by: ['nasIp'],
+      where: { nasIp: { in: ips }, status: 'FAILED', createdAt: { gt: new Date(now.getTime() - 3_600_000) } },
+      _count: { _all: true },
+    });
+    const accountingOf = new Map(acct.map((a) => [a.ip, a]));
+    const failedOf = new Map(failed.map((f) => [f.nasIp, f._count._all]));
+    for (const n of rows) {
+      const a = accountingOf.get(n.nasname);
+      const act: Activity = { lastAccountingAt: a?.last ?? null, openSessions: a?.open ?? 0, failedCommands: failedOf.get(n.nasname) ?? 0 };
+      out.set(n.id, {
+        ...act,
+        health: deviceHealth({ now, isActive: n.isActive, probe: { at: n.lastProbeAt, ok: n.probeOk, cpuLoad: n.cpuLoad }, lastAccountingAt: act.lastAccountingAt, failedCommands: act.failedCommands }),
+      });
+    }
+    return out;
   }
 
   async update(user: AuthUser, id: number, changes: UpdateNas) {
@@ -102,7 +170,8 @@ export class NasService {
       await tx.nasDevice.update({ where: { id }, data: { secret } });
       await this.audit.record({ tenantId: existing.tenantId, actor: user.id, action: 'nas.rotate-secret', entity: 'NasDevice', entityId: String(id) }, tx);
     });
-    return { id, radiusSecret: secret };
+    const { script, missing } = routerScript(existing, provisionSettings(), secret);
+    return { id, radiusSecret: secret, routerosScript: script, missingSettings: missing };
   }
 
   async find(user: AuthUser, id: number): Promise<NasDevice> {

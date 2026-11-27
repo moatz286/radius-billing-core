@@ -56,3 +56,53 @@ claimed by one of them.
 
 `GET /sessions/commands` shows what became of each command: `ACKED` (done), `GONE` (the device had no such session, already
 over), `REJECTED` (the device refused: check `radius incoming`), `FAILED` (never answered: check the tunnel and the secret).
+
+## Bring a router up (WireGuard + RADIUS)
+
+`POST /nas` (and `POST /nas/:id/rotate-secret`) also return `routerosScript`: a RouterOS 7 script that creates the
+tunnel interface, peers it with the hub, points RADIUS at FreeRADIUS, accepts disconnects, and (when an API login was
+given) opens a **read-only** API that only the hub's address may use. `GET /nas/:id/provision` returns the same script
+later, with `<RADIUS shared secret>` in place of the secret (it is shown once).
+
+The script needs the hub's details from the API's environment. A missing one shows as a `<placeholder>`, and the response's
+`missingSettings` names it:
+
+| Setting | Meaning |
+|---|---|
+| `WG_HUB_PUBLIC_KEY` | the hub's WireGuard public key |
+| `WG_HUB_ENDPOINT` | `host:port` the routers dial |
+| `WG_HUB_TUNNEL_IP` | the hub's address inside the tunnel |
+| `RADIUS_SERVER_TUNNEL_IP` | where FreeRADIUS listens in the tunnel (defaults to the hub) |
+
+The hub's side: `GET /nas/wireguard/hub-peers` (platform operator) returns one `[Peer]` block per active router, to add to the
+hub's WireGuard config.
+
+## Health
+
+`GET /nas` and `GET /nas/:id` carry `health: { status, reason }` plus `lastAccountingAt`, `openSessions`, `failedCommands`
+and the last `probe`:
+
+| Status | When |
+|---|---|
+| `online` | the router answered a probe in the last 5 minutes, or sent accounting in the last 15 |
+| `degraded` | online, but CPU is 90% or more, or disconnects to it ran out of tries in the last hour |
+| `offline` | the latest probe failed **and** no accounting is arriving |
+| `unknown` | nothing recent either way: no API login, or the net-worker is not probing. Never reported as offline |
+| `disabled` | switched off |
+
+### The probe
+
+The net-worker logs in to each active router that has an API login (`apiUser` + password) and reads `/system/resource`,
+every `PROBE_INTERVAL_MS` (default 60 s), and records version, board, uptime and CPU on the device. Only the net-worker can do
+this: it is the one with a route to the tunnels. It needs `SECRET_ENCRYPTION_KEY` (the same one the API uses) to read the
+stored passwords; without it nothing is probed and the log says why.
+
+| Setting | Default | |
+|---|---|---|
+| `PROBE_INTERVAL_MS` | 60000 | time between passes |
+| `PROBE_TIMEOUT_MS` | 5000 | per router, for connecting and for each answer |
+| `PROBE_CONCURRENCY` | 10 | routers probed at once |
+| `ROUTEROS_TLS` | true | use the API-SSL service (8729). `false` uses the plain API |
+
+The connection does not verify the router's certificate: a router's own certificate is self-signed, and the connection runs
+inside the WireGuard tunnel to a device already identified by its key. The probe user only needs the `read` and `api` policies.

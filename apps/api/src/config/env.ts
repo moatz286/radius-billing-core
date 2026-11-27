@@ -42,6 +42,14 @@ export const envSchema = z.object({
     .string()
     .refine((k) => Buffer.from(k, 'base64').length === 32, 'SECRET_ENCRYPTION_KEY must be 32 bytes, base64 (openssl rand -base64 32)')
     .optional(),
+  /** For the router set-up script (see docs/devices.md). All optional: a missing one shows as a <placeholder>. */
+  WG_HUB_PUBLIC_KEY: z.string().regex(/^[A-Za-z0-9+/]{43}=$/, 'A WireGuard public key is 44 base64 characters').optional(),
+  /** host:port the routers dial to reach the hub. */
+  WG_HUB_ENDPOINT: z.string().regex(/^[A-Za-z0-9.-]+:\d{1,5}$/, 'Use host:port, such as hub.example.com:51820').optional(),
+  /** The hub's address inside the tunnel. */
+  WG_HUB_TUNNEL_IP: z.ipv4().optional(),
+  /** Where FreeRADIUS listens inside the tunnel. Defaults to the hub. */
+  RADIUS_SERVER_TUNNEL_IP: z.ipv4().optional(),
 })
   .refine((e) => e.NODE_ENV !== 'production' || !!e.RECEIPTS_BUCKET, {
     path: ['RECEIPTS_BUCKET'],
