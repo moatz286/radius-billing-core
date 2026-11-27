@@ -20,6 +20,7 @@ resource "google_cloud_run_v2_service" "portal" {
   lifecycle {
     ignore_changes = [
       template,
+      scaling,
       client,
       client_version,
     ]

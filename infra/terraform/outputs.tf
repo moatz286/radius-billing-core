@@ -39,3 +39,14 @@ output "redis_hosts" {
   description = "For reference. The full URL, with its AUTH string, is only in Secret Manager."
   value       = { for k, r in google_redis_instance.radius : k => "${r.host}:${r.port}" }
 }
+
+output "hub" {
+  description = "Where routers dial (WG_HUB_ENDPOINT), and how to read the hub's public key (WG_HUB_PUBLIC_KEY)."
+  value = {
+    for k, a in google_compute_address.hub : k => {
+      WG_HUB_ENDPOINT  = "${a.address}:${var.hub_wg_port}"
+      WG_HUB_TUNNEL_IP = split("/", var.hub_tunnel_address)[0]
+      read_public_key  = "gcloud compute instances get-guest-attributes radius-hub-${k} --zone ${var.hub_zone} --query-path radius/hub-public-key"
+    }
+  }
+}
