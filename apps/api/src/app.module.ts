@@ -16,6 +16,7 @@ import { ReportsModule } from './modules/reports/reports.module.js';
 import { SessionsModule } from './modules/sessions/sessions.module.js';
 import { NasModule } from './modules/nas/nas.module.js';
 import { PaymentsModule } from './modules/payments/payments.module.js';
+import { ShiftsModule } from './modules/shifts/shifts.module.js';
 import { WebhooksModule } from './modules/webhooks/webhooks.module.js';
 import { PlansModule } from './modules/plans/plans.module.js';
 import { ResellersModule } from './modules/resellers/resellers.module.js';
@@ -57,6 +58,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     WalletModule,
     PaymentsModule,
     WebhooksModule,
+    ShiftsModule,
     NasModule,
     TenantsModule,
     UsersModule,

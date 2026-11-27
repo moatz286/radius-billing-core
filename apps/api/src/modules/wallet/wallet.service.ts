@@ -80,10 +80,12 @@ export class WalletService {
     if (direct && !plan.isActive) throw new NotFoundException('Plan not found');
     const retailTotal = plan.price.mul(input.quantity);
     const tender = this.tenderFor(input, retailTotal);
-    const shift = user.tenantId ? await this.db.shift.findFirst({ where: { userId: user.id, closedAt: null }, select: { id: true } }) : null;
 
     try {
       return await this.db.$transaction(async (tx) => {
+        // The cashier's open shift, held in share mode so closing it waits for this sale and the sale is
+        // never linked to a shift that has just closed.
+        const [openShift] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Shift" WHERE "userId" = ${user.id}::uuid AND "closedAt" IS NULL FOR SHARE`;
         let balance: Decimal | null = null;
         let total = new Decimal(0);
         let discountPct = new Decimal(0);
@@ -123,7 +125,7 @@ export class WalletService {
             batchId: batch.id,
             idempotencyKey,
             createdBy: user.id,
-            shiftId: shift?.id ?? null,
+            shiftId: openShift?.id ?? null,
             meta: {
               planId: plan.id,
               planCode: plan.code,
