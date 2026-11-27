@@ -15,6 +15,12 @@ variable "region" {
   default = "me-central1"
 }
 
+variable "github_portal_repository" {
+  description = "owner/name of the customer portal repository. It deploys with its own, narrower service account."
+  type        = string
+  default     = "moatz286/radius-portal-web"
+}
+
 variable "github_repository" {
   description = "owner/name of the repository allowed to deploy (workload identity is restricted to it)."
   type        = string

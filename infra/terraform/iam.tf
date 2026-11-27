@@ -99,7 +99,9 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   display_name                       = "GitHub"
 
   # Only this repository can authenticate, not every repo of the owner.
-  attribute_condition = "assertion.repository == '${var.github_repository}'"
+  # The pool admits only these two repositories. Each is then bound to its own service account below,
+  # so being admitted here grants nothing by itself.
+  attribute_condition = "assertion.repository in ['${var.github_repository}', '${var.github_portal_repository}']"
   attribute_mapping = {
     "google.subject"       = "assertion.sub"
     "attribute.repository" = "assertion.repository"
@@ -114,4 +116,85 @@ resource "google_service_account_iam_member" "github_workload_identity" {
   service_account_id = google_service_account.github_actions.name
   role               = "roles/iam.workloadIdentityUser"
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repository}"
+}
+
+# ---- Customer portal: its own, narrower deploy identity ----
+# The portal repo can deploy only radius-portal-* Cloud Run services and push only to its own image
+# repository. It cannot touch the api, the workers, the database or any secret.
+
+resource "google_service_account" "portal_run" {
+  account_id   = "radius-portal-run-sa"
+  display_name = "radius-portal-web Cloud Run"
+  description  = "Runtime identity for the customer portal. It holds no roles: the portal reads no secrets."
+  depends_on   = [google_project_service.apis]
+}
+
+resource "google_service_account" "portal_deploy" {
+  account_id   = "radius-portal-deploy-sa"
+  display_name = "radius-portal-web GitHub Actions"
+  description  = "Used by the deploy workflow in the radius-portal-web repository"
+  depends_on   = [google_project_service.apis]
+}
+
+resource "google_artifact_registry_repository" "portal_images" {
+  repository_id = "radius-portal"
+  location      = var.region
+  format        = "DOCKER"
+  description   = "radius-portal-web images"
+  depends_on    = [google_project_service.apis]
+
+  cleanup_policies {
+    id     = "keep-recent"
+    action = "KEEP"
+    most_recent_versions {
+      keep_count = 20
+    }
+  }
+  cleanup_policies {
+    id     = "delete-old"
+    action = "DELETE"
+    condition {
+      older_than = "2592000s" # 30 days
+    }
+  }
+}
+
+resource "google_artifact_registry_repository_iam_member" "portal_deploy_push" {
+  repository = google_artifact_registry_repository.portal_images.name
+  location   = var.region
+  role       = "roles/artifactregistry.writer"
+  member     = "serviceAccount:${google_service_account.portal_deploy.email}"
+}
+
+# run.admin (it must set public access), restricted by condition to services named radius-portal-*.
+resource "google_project_iam_member" "portal_deploy_run_admin" {
+  project = var.project_id
+  role    = "roles/run.admin"
+  member  = "serviceAccount:${google_service_account.portal_deploy.email}"
+
+  condition {
+    title       = "portal-services-only"
+    description = "Only Cloud Run services whose name starts with radius-portal-"
+    expression  = "resource.type == 'run.googleapis.com/Service' && resource.name.startsWith('projects/${var.project_id}/locations/${var.region}/services/radius-portal-')"
+  }
+}
+
+# Cloud Run looks the service up before it exists, and listing needs a project-level read.
+resource "google_project_iam_member" "portal_deploy_run_viewer" {
+  project = var.project_id
+  role    = "roles/run.viewer"
+  member  = "serviceAccount:${google_service_account.portal_deploy.email}"
+}
+
+# Act-as on the portal's own runtime account only, not on the api's.
+resource "google_service_account_iam_member" "portal_deploy_act_as_portal_run" {
+  service_account_id = google_service_account.portal_run.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.portal_deploy.email}"
+}
+
+resource "google_service_account_iam_member" "portal_workload_identity" {
+  service_account_id = google_service_account.portal_deploy.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_portal_repository}"
 }

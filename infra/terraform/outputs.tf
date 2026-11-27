@@ -13,6 +13,18 @@ output "github_variables" {
   }
 }
 
+output "portal_github_variables" {
+  description = "Set these as repository variables on the radius-portal-web repository."
+  value = {
+    GCP_PROJECT_ID                 = var.project_id
+    GCP_REGION                     = var.region
+    GAR_REPOSITORY                 = google_artifact_registry_repository.portal_images.repository_id
+    GCP_WORKLOAD_IDENTITY_PROVIDER = google_iam_workload_identity_pool_provider.github.name
+    GCP_SERVICE_ACCOUNT            = google_service_account.portal_deploy.email
+    GCP_RUN_SERVICE_ACCOUNT        = google_service_account.portal_run.email
+  }
+}
+
 output "github_environment_variables" {
   description = "Set these as variables on each GitHub environment (staging, production), not on the repository."
   value = {
