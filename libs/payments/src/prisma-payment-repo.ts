@@ -118,6 +118,17 @@ export class PrismaPaymentRepo implements PaymentRepo {
     });
   }
 
+  async recordProviderPayment(transactionId: string, provider: string, providerRef: string): Promise<void> {
+    await this.tx.transaction.update({ where: { id: transactionId }, data: { provider, providerRef } });
+  }
+
+  async closePendingReceipts(referenceId: string, reviewedBy: string, reason: string): Promise<void> {
+    await this.tx.paymentReceipt.updateMany({
+      where: { referenceId, decision: 'PENDING' },
+      data: { decision: 'REJECTED', rejectReason: reason, reviewedBy, reviewedAt: new Date() },
+    });
+  }
+
   async saveReviewNotes(receiptId: string, checks: Check[]): Promise<void> {
     await this.tx.paymentReceipt.update({
       where: { id: receiptId },
@@ -143,6 +154,7 @@ export class PrismaPaymentRepo implements PaymentRepo {
         meta: {
           receiptId: e.receiptId,
           method: e.method,
+          providerRef: e.providerRef ?? null,
           statementLineId: e.statementLineId ?? null,
           reason: e.reason ?? null,
           checks: e.checks ?? null,

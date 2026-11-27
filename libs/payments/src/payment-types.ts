@@ -78,10 +78,12 @@ export interface AuditEntry {
   tenantId: string;
   action: 'payment.settled' | 'payment.rejected';
   referenceId: string;
-  receiptId: string;
-  /** 'system' for auto-settle, else the admin's user id. */
+  /** Null when an online provider confirmed the payment and no receipt was involved. */
+  receiptId: string | null;
+  /** 'system' for auto-settle, else the admin's user id; the provider's id for a webhook. */
   actor: string;
-  method: 'auto' | 'manual';
+  method: 'auto' | 'manual' | 'provider';
+  providerRef?: string | null;
   statementLineId?: string | null;
   reason?: string | null;
   checks?: Check[];
@@ -117,6 +119,10 @@ export interface PaymentRepo {
   ): Promise<void>;
   saveReviewNotes(receiptId: string, checks: Check[]): Promise<void>;
   markLineMatched(lineId: string, receiptId: string): Promise<void>;
+  /** Writes the provider and its reference onto the ledger row of an online payment. */
+  recordProviderPayment(transactionId: string, provider: string, providerRef: string): Promise<void>;
+  /** Closes receipts still waiting for review on a reference that was paid another way. */
+  closePendingReceipts(referenceId: string, reviewedBy: string, reason: string): Promise<void>;
   recordAudit(entry: AuditEntry): Promise<void>;
 }
 
