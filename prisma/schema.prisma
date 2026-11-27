@@ -69,6 +69,25 @@ model User {
   lastLoginAt  DateTime?
 }
 
+// A cashier's till session. Raw SQL adds a partial unique index: one open shift per user
+// ("userId" WHERE "closedAt" IS NULL). Totals are computed from the transactions linked to it;
+// expectedCash is frozen when the shift closes.
+model Shift {
+  id           String        @id @default(uuid()) @db.Uuid
+  tenantId     String        @db.Uuid
+  userId       String        @db.Uuid
+  resellerId   String?       @db.Uuid
+  openedAt     DateTime      @default(now())
+  closedAt     DateTime?
+  openingFloat Decimal       @db.Decimal(14, 2)
+  countedCash  Decimal?      @db.Decimal(14, 2)
+  expectedCash Decimal?      @db.Decimal(14, 2)
+  notes        String?
+  transactions Transaction[]
+  @@index([tenantId, openedAt])
+  @@index([userId, openedAt])
+}
+
 model Reseller {
   id          String   @id @default(uuid()) @db.Uuid
   tenantId    String   @db.Uuid
@@ -194,7 +213,12 @@ model Transaction {
   portalContext  Json?                     // {planId, mac, nasId, ip}
   idempotencyKey String   @unique
   meta           Json?
+  createdBy      String?  @db.Uuid         // the user who made the sale, adjustment or refund
+  shiftId        String?  @db.Uuid         // the cashier's open shift when the sale was made
+  shift          Shift?   @relation(fields: [shiftId], references: [id], onDelete: Restrict)
   createdAt      DateTime @default(now())
+  @@index([shiftId])
+  @@index([tenantId, createdBy, createdAt])
   @@index([tenantId, createdAt])
   @@index([resellerId, createdAt])
   @@index([provider, providerRef])

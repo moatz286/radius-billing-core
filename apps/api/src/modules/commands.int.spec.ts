@@ -53,7 +53,9 @@ describe.skipIf(!TEST_DB_URL)('ending and changing live sessions', () => {
     it('does not queue a second one while the first waits', async () => {
       const s = await openSession(await newVoucher());
       expect((await t.call('POST', `/sessions/${s.radacctId}/disconnect`, { token: adminA.token })).status).toBe(201);
-      expect((await t.call('POST', `/sessions/${s.radacctId}/disconnect`, { token: adminA.token })).status).toBe(409);
+      const again = await t.call('POST', `/sessions/${s.radacctId}/disconnect`, { token: adminA.token });
+      expect(again.status).toBe(409);
+      expect(again.body).toMatchObject({ code: 'SESSION_ALREADY_QUEUED', statusCode: 409 });
     });
 
     it('refuses another tenant’s session, a finished one, an unknown one, and a reseller', async () => {

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
-  GoneException,
+  HttpStatus,
   Inject,
   Injectable,
   Logger,
@@ -28,6 +28,7 @@ import {
   type StatementLineRecord,
 } from '@app/payments';
 import { createVoucherBatch, generateCode } from '@app/radius';
+import { CodedHttpException, ErrorCode, conflict } from '../../common/api-error.js';
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { Decimal, fmt } from '../../common/money.js';
 import { pageOf } from '../../common/pagination.js';
@@ -194,13 +195,13 @@ export class PaymentsApiService {
   async uploadReceipt(referenceId: string, trxId: string, body: unknown) {
     const ref = await this.db.paymentReference.findUnique({ where: { id: referenceId } });
     if (!ref) throw new NotFoundException('Payment not found');
-    if (ref.status === 'PAID') throw new ConflictException('This payment is already complete');
-    if (ref.status === 'AWAITING_REVIEW') throw new ConflictException('A receipt is already waiting for review');
+    if (ref.status === 'PAID') throw conflict(ErrorCode.PAYMENT_ALREADY_COMPLETE, 'This payment is already complete');
+    if (ref.status === 'AWAITING_REVIEW') throw conflict(ErrorCode.RECEIPT_ALREADY_PENDING, 'A receipt is already waiting for review');
     if (ref.status === 'CANCELLED' || ref.status === 'EXPIRED' || ref.expiresAt <= new Date()) {
-      throw new GoneException('This payment has expired; start a new one');
+      throw new CodedHttpException(HttpStatus.GONE, ErrorCode.PAYMENT_EXPIRED, 'This payment has expired; start a new one');
     }
     if ((await this.db.paymentReceipt.count({ where: { referenceId } })) >= MAX_RECEIPTS_PER_REFERENCE) {
-      throw new ConflictException('Too many receipts were uploaded for this payment; contact the provider');
+      throw conflict(ErrorCode.RECEIPT_TOO_MANY, 'Too many receipts were uploaded for this payment; contact the provider');
     }
 
     let image;
@@ -222,7 +223,7 @@ export class PaymentsApiService {
         // Serialize with an admin acting on the same reference.
         await tx.$queryRaw`SELECT id FROM "PaymentReference" WHERE id = ${referenceId}::uuid FOR UPDATE`;
         const fresh = await tx.paymentReference.findUniqueOrThrow({ where: { id: referenceId } });
-        if (fresh.status !== 'OPEN') throw new ConflictException('This payment can no longer take a receipt');
+        if (fresh.status !== 'OPEN') throw conflict(ErrorCode.PAYMENT_NOT_OPEN, 'This payment can no longer take a receipt');
         const receipt = await tx.paymentReceipt.create({
           data: {
             tenantId: ref.tenantId,
@@ -241,7 +242,7 @@ export class PaymentsApiService {
     } catch (e) {
       // The two partial unique indexes: one live payment per Trx. ID and per image.
       if (isUniqueViolation(e) || String((e as Error)?.message).includes('PaymentReceipt_')) {
-        throw new ConflictException('This receipt or Trx. ID was already used for a payment');
+        throw conflict(ErrorCode.RECEIPT_DUPLICATE_TRX, 'This receipt or Trx. ID was already used for a payment');
       }
       throw e;
     }

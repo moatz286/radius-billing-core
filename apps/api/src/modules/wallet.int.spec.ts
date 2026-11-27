@@ -113,7 +113,7 @@ describe.skipIf(!TEST_DB_URL)('resellers, wallet and sales', () => {
       expect(first.body.balance).toBe('-500.00');
       const tooMuch = await sale(r.token, key(), { quantity: 2 }); // would need 2000, only 500 left
       expect(tooMuch.status).toBe(402);
-      expect(tooMuch.body).toMatchObject({ message: 'Insufficient balance', available: '500.00' });
+      expect(tooMuch.body).toMatchObject({ message: 'Insufficient balance', code: 'WALLET_INSUFFICIENT', available: '500.00' });
       expect(await balance(r.id)).toBe('-500.00'); // untouched
       expect(await t.db.voucher.count({ where: { resellerId: r.id } })).toBe(1); // no vouchers left behind
       expect(await t.db.voucherBatch.count({ where: { resellerId: r.id } })).toBe(1);
@@ -144,7 +144,9 @@ describe.skipIf(!TEST_DB_URL)('resellers, wallet and sales', () => {
       const r = await t.reseller({ tenantId: tenantA.id, balance: '5000' });
       const k = key();
       await sale(r.token, k, { quantity: 1 });
-      expect((await sale(r.token, k, { quantity: 2 })).status).toBe(409);
+      const changed = await sale(r.token, k, { quantity: 2 });
+      expect(changed.status).toBe(409);
+      expect(changed.body.code).toBe('IDEMPOTENCY_KEY_REUSED');
     });
 
     it('never lets concurrent sales overdraw the wallet', async () => {
@@ -177,8 +179,9 @@ describe.skipIf(!TEST_DB_URL)('resellers, wallet and sales', () => {
       expect(await balance(ra.id)).toBe('5000.00');
     });
 
-    it('is only for resellers', async () => {
-      expect((await sale(adminA.token, key())).status).toBe(403);
+    it('is for resellers (from the wallet) and admins (direct, see pos.int.spec.ts), and no one else', async () => {
+      expect((await sale(adminA.token, key())).status).toBe(201);
+      expect((await t.call('POST', '/pos/sales', { headers: { 'idempotency-key': key() }, body: { planId: plan.id, quantity: 1 } })).status).toBe(401);
     });
   });
 
@@ -226,7 +229,9 @@ describe.skipIf(!TEST_DB_URL)('resellers, wallet and sales', () => {
       expect(await balance(r.id)).toBe('5000.00');
       expect(await t.db.voucher.count({ where: { batchId: s.batchId, status: 'REFUNDED' } })).toBe(2);
       expect(await t.db.radcheck.count({ where: { username: { in: s.codes } } })).toBe(0);
-      expect((await t.call('POST', `/sales/${s.transactionId}/refund`, { token: adminA.token })).status).toBe(409);
+      const twice = await t.call('POST', `/sales/${s.transactionId}/refund`, { token: adminA.token });
+      expect(twice.status).toBe(409);
+      expect(twice.body.code).toBe('SALE_ALREADY_REFUNDED');
       expect(await balance(r.id)).toBe('5000.00');
     });
 
@@ -234,7 +239,9 @@ describe.skipIf(!TEST_DB_URL)('resellers, wallet and sales', () => {
       const r = await t.reseller({ tenantId: tenantA.id, balance: '5000' });
       const s = (await sale(r.token, key(), { quantity: 2 })).body;
       await t.db.voucher.update({ where: { username: s.codes[0] }, data: { status: 'ACTIVE' } });
-      expect((await t.call('POST', `/sales/${s.transactionId}/refund`, { token: adminA.token })).status).toBe(409);
+      const used = await t.call('POST', `/sales/${s.transactionId}/refund`, { token: adminA.token });
+      expect(used.status).toBe(409);
+      expect(used.body.code).toBe('REFUND_VOUCHERS_IN_USE');
       expect(await balance(r.id)).toBe('3000.00');
     });
 

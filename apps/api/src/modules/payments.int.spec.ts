@@ -113,7 +113,9 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
     it('takes only one receipt at a time', async () => {
       const ref = (await start()).body;
       expect((await upload(ref.id, trx(), jpeg())).status).toBe(201);
-      expect((await upload(ref.id, trx(), jpeg())).status).toBe(409);
+      const second = await upload(ref.id, trx(), jpeg());
+      expect(second.status).toBe(409);
+      expect(second.body).toMatchObject({ code: 'RECEIPT_ALREADY_PENDING', statusCode: 409 });
     });
 
     it('rejects what is not a receipt image', async () => {
@@ -139,8 +141,12 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
       const sameTrx = trx();
       const picture = jpeg();
       expect((await upload(a.id, sameTrx, picture)).status).toBe(201);
-      expect((await upload(b.id, sameTrx, jpeg())).status).toBe(409); // same Trx. ID
-      expect((await upload(b.id, trx(), picture)).status).toBe(409); // same picture
+      const dupTrx = await upload(b.id, sameTrx, jpeg()); // same Trx. ID
+      expect(dupTrx.status).toBe(409);
+      expect(dupTrx.body.code).toBe('RECEIPT_DUPLICATE_TRX');
+      const dupImage = await upload(b.id, trx(), picture); // same picture
+      expect(dupImage.status).toBe(409);
+      expect(dupImage.body.code).toBe('RECEIPT_DUPLICATE_TRX');
       expect((await t.call('GET', `/payments/${b.id}/status`)).body.status).toBe('OPEN'); // b is still payable
     });
 
@@ -148,7 +154,9 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
       expect((await upload('00000000-0000-4000-8000-000000000000', trx(), jpeg())).status).toBe(404);
       const ref = (await start()).body;
       await t.db.paymentReference.update({ where: { id: ref.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
-      expect((await upload(ref.id, trx(), jpeg())).status).toBe(410);
+      const gone = await upload(ref.id, trx(), jpeg());
+      expect(gone.status).toBe(410);
+      expect(gone.body.code).toBe('PAYMENT_EXPIRED');
       expect((await t.call('GET', `/payments/${ref.id}/status`)).body.status).toBe('EXPIRED');
     });
 
@@ -159,7 +167,9 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
         expect(r.status).toBe(201);
         await t.call('POST', `/payments/receipts/${r.body.receiptId}/reject`, { token: admin.token, body: { reason: 'Unreadable photo' } });
       }
-      expect((await upload(ref.id, trx(), jpeg())).status).toBe(409);
+      const sixth = await upload(ref.id, trx(), jpeg());
+      expect(sixth.status).toBe(409);
+      expect(sixth.body.code).toBe('RECEIPT_TOO_MANY');
     });
   });
 

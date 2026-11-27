@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { NotFoundException } from '@nestjs/common';
 import { DatabaseService, Prisma } from '@app/database';
 import { enqueueDisconnectForSession } from '@app/radius';
+import { ErrorCode, conflict } from '../../common/api-error.js';
 import { pageSchema } from '../../common/pagination.js';
 import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js';
 import type { AuthUser } from '../auth/auth-user.js';
@@ -90,7 +91,7 @@ export class SessionsService {
         AND (${tenantId}::uuid IS NULL OR n."tenantId" = ${tenantId}::uuid)`;
     if (visible.n === 0) throw new NotFoundException('No such session online');
     const id = await this.db.$transaction((tx) => enqueueDisconnectForSession(tx, { radacctId, reason: 'admin', requestedBy: user.id }));
-    if (!id) throw new ConflictException('A disconnect for this session is already queued, or its device is not registered');
+    if (!id) throw conflict(ErrorCode.SESSION_ALREADY_QUEUED, 'A disconnect for this session is already queued, or its device is not registered');
     return { commandId: id, status: 'PENDING' };
   }
 
