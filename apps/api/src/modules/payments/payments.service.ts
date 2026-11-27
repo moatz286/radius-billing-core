@@ -30,6 +30,7 @@ import {
 import { createVoucherBatch, generateCode } from '@app/radius';
 import { CodedHttpException, ErrorCode, conflict } from '../../common/api-error.js';
 import { isUniqueViolation } from '../../common/db-errors.js';
+import { khartoumDayEnd, khartoumDayStart } from '../../common/khartoum.js';
 import { Decimal, fmt } from '../../common/money.js';
 import { pageOf } from '../../common/pagination.js';
 import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js';
@@ -324,32 +325,51 @@ export class PaymentsApiService {
   // ---------------------------------------------------------------- admin
 
   async listReceipts(user: AuthUser, q: ListReceipts) {
-    const where: Prisma.PaymentReceiptWhereInput = { decision: q.decision };
+    const where: Prisma.PaymentReceiptWhereInput = {};
+    if (q.decision !== 'ALL') where.decision = q.decision;
+    if (q.trxId) where.claimedTrxId = q.trxId;
+    if (q.from || q.to) where.uploadedAt = { ...(q.from && { gte: khartoumDayStart(q.from) }), ...(q.to && { lt: khartoumDayEnd(q.to) }) };
     if (user.role === 'SUPER_ADMIN') {
       if (q.tenantId) where.tenantId = q.tenantId;
     } else {
       where.tenantId = tenantScope(user, q.tenantId);
     }
+    // The review queue is oldest first, so nothing waits forever; looking back through decided receipts is newest first.
+    const dir = q.decision === 'PENDING' ? 'asc' : 'desc';
     const rows = await this.db.paymentReceipt.findMany({
       where,
       include: { reference: true },
-      orderBy: [{ uploadedAt: 'asc' }, { id: 'asc' }], // oldest first: the queue
+      orderBy: [{ uploadedAt: dir }, { id: dir }],
       take: q.limit + 1,
       ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}),
     });
     const page = pageOf(rows, q.limit);
+    // What the customer was buying and from which device: kept on the payment's ledger row.
+    const ledger = await this.db.transaction.findMany({ where: { id: { in: page.items.map((r) => r.reference.transactionId) } }, select: { id: true, portalContext: true } });
+    const contextOf = new Map(ledger.map((l) => [l.id, (l.portalContext ?? {}) as { planId?: string; mac?: string | null }]));
+    const planIds = [...new Set([...contextOf.values()].flatMap((c) => (c.planId ? [c.planId] : [])))];
+    const plans = planIds.length ? await this.db.plan.findMany({ where: { id: { in: planIds } }, select: { id: true, code: true, name: true } }) : [];
+    const planOf = new Map(plans.map((p) => [p.id, p]));
     return {
-      items: page.items.map((r) => ({
-        id: r.id,
-        claimedTrxId: r.claimedTrxId,
-        decision: r.decision,
-        rejectReason: r.rejectReason,
-        checks: r.reviewNotes,
-        parsed: r.parsed,
-        uploadedAt: r.uploadedAt,
-        imageUrl: `/payments/receipts/${r.id}/image`,
-        reference: { id: r.reference.id, code: r.reference.code, kind: r.reference.purpose, amount: fmt(r.reference.amount), status: r.reference.status, expiresAt: r.reference.expiresAt },
-      })),
+      items: page.items.map((r) => {
+        const ctx = contextOf.get(r.reference.transactionId);
+        const plan = ctx?.planId ? planOf.get(ctx.planId) : undefined;
+        return {
+          id: r.id,
+          claimedTrxId: r.claimedTrxId,
+          decision: r.decision,
+          rejectReason: r.rejectReason,
+          checks: r.reviewNotes,
+          parsed: r.parsed,
+          uploadedAt: r.uploadedAt,
+          reviewedAt: r.reviewedAt,
+          reviewedBy: r.reviewedBy,
+          imageUrl: `/payments/receipts/${r.id}/image`,
+          plan: plan ? { id: plan.id, code: plan.code, name: plan.name } : null,
+          customerMac: ctx?.mac ?? null,
+          reference: { id: r.reference.id, code: r.reference.code, kind: r.reference.purpose, amount: fmt(r.reference.amount), status: r.reference.status, expiresAt: r.reference.expiresAt },
+        };
+      }),
       nextCursor: page.nextCursor,
     };
   }

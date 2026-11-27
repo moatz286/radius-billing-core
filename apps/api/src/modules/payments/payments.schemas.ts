@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { normalizeDigits } from '@app/payments';
+import { dayParam } from '../../common/khartoum.js';
 import { pageSchema } from '../../common/pagination.js';
 import { moneySchema } from '../../common/money.js';
 import { signedMoneySchema } from '../../common/money.js';
@@ -25,10 +26,18 @@ export type Topup = z.infer<typeof topupSchema>;
 
 export const receiptQuerySchema = z.object({ trxId: trxIdSchema });
 
-export const listReceiptsSchema = pageSchema.extend({
-  decision: z.enum(['PENDING', 'APPROVED', 'REJECTED']).default('PENDING'),
-  tenantId: z.uuid().optional(),
-});
+export const listReceiptsSchema = pageSchema
+  .extend({
+    /** ALL returns every decision. Waiting receipts are listed oldest first (the queue); the others newest first. */
+    decision: z.enum(['PENDING', 'APPROVED', 'REJECTED', 'ALL']).default('PENDING'),
+    tenantId: z.uuid().optional(),
+    /** Khartoum days, by when the receipt was uploaded. */
+    from: dayParam.optional(),
+    to: dayParam.optional(),
+    /** The Trx. ID the customer typed (11 digits; Arabic-Indic digits are accepted). */
+    trxId: trxIdSchema.optional(),
+  })
+  .refine((v) => !v.from || !v.to || v.from <= v.to, { path: ['to'], message: 'to must not be before from' });
 export type ListReceipts = z.infer<typeof listReceiptsSchema>;
 
 export const rejectSchema = z.object({ reason: z.string().trim().min(3).max(300) });

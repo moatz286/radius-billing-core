@@ -185,6 +185,60 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
       expect((await t.call('GET', '/payments/receipts', { token: otherAdmin.token })).body.items).toHaveLength(0);
     });
 
+    it('says what is being bought and from which device, on every item', async () => {
+      const ref = (await start({ mac: 'AA:BB:CC:DD:EE:77' })).body;
+      const r = (await upload(ref.id, trx(), jpeg())).body;
+      const item = (await t.call('GET', '/payments/receipts', { token: admin.token })).body.items.find((x: any) => x.id === r.receiptId);
+      expect(item).toMatchObject({ plan: { id: plan.id, code: 'WEEK', name: plan.name }, customerMac: 'AA:BB:CC:DD:EE:77', reviewedAt: null });
+      const noMac = (await upload((await start()).body.id, trx(), jpeg())).body;
+      expect((await t.call('GET', '/payments/receipts', { token: admin.token })).body.items.find((x: any) => x.id === noMac.receiptId).customerMac).toBeNull();
+    });
+
+    it('looks back over every decision, newest first, and filters by Trx. ID and by Khartoum day', async () => {
+      const wanted = trx();
+      const a = (await upload((await start()).body.id, wanted, jpeg())).body;
+      const b = (await upload((await start()).body.id, trx(), jpeg())).body;
+      await t.call('POST', `/payments/receipts/${a.receiptId}/approve`, { token: admin.token });
+      await t.call('POST', `/payments/receipts/${b.receiptId}/reject`, { token: admin.token, body: { reason: 'Wrong amount' } });
+      const ids = async (q: string, token = admin.token) => (await t.call('GET', `/payments/receipts?limit=200${q}`, { token })).body.items.map((x: any) => x.id);
+
+      const all = await ids('&decision=ALL');
+      expect(all).toEqual(expect.arrayContaining([a.receiptId, b.receiptId]));
+      const times = (await t.call('GET', '/payments/receipts?decision=ALL&limit=200', { token: admin.token })).body.items.map((x: any) => Date.parse(x.uploadedAt));
+      expect(times).toEqual([...times].sort((x: number, y: number) => y - x)); // history is newest first
+      expect(await ids('&decision=APPROVED')).toContain(a.receiptId);
+      expect(await ids('&decision=APPROVED')).not.toContain(b.receiptId);
+      expect(await ids('&decision=REJECTED')).toContain(b.receiptId);
+      const decided = (await t.call('GET', '/payments/receipts?decision=ALL&limit=200', { token: admin.token })).body.items.find((x: any) => x.id === a.receiptId);
+      expect(decided).toMatchObject({ decision: 'APPROVED', reviewedAt: expect.any(String) });
+
+      expect(await ids(`&decision=ALL&trxId=${wanted}`)).toEqual([a.receiptId]);
+      expect(await ids(`&decision=ALL&trxId=${wanted.replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[Number(d)]!)}`)).toEqual([a.receiptId]); // Arabic-Indic digits
+      expect(await ids('&decision=ALL&trxId=12345678901')).toEqual([]);
+      expect((await t.call('GET', '/payments/receipts?trxId=abc', { token: admin.token })).status).toBe(400);
+
+      // Uploaded now: today in Khartoum is in range, a day well before is not.
+      const today = new Date(Date.now() + 2 * 3_600_000).toISOString().slice(0, 10);
+      expect(await ids(`&decision=ALL&from=${today}&to=${today}`)).toEqual(expect.arrayContaining([a.receiptId, b.receiptId]));
+      expect(await ids('&decision=ALL&from=2020-01-01&to=2020-01-02')).toEqual([]);
+      expect(await ids(`&decision=ALL&from=${today}`)).toContain(a.receiptId);
+      expect((await t.call('GET', '/payments/receipts?from=2026-11-27&to=2026-11-26', { token: admin.token })).status).toBe(400);
+      expect((await t.call('GET', '/payments/receipts?from=27-11-2026', { token: admin.token })).status).toBe(400);
+    });
+
+    it('puts the Khartoum day boundary at 22:00 UTC', async () => {
+      const r = (await upload((await start()).body.id, trx(), jpeg())).body;
+      await t.db.paymentReceipt.update({ where: { id: r.receiptId }, data: { uploadedAt: new Date('2026-11-26T22:30:00Z') } }); // 00:30 on the 27th in Khartoum
+      const ids = async (q: string) => (await t.call('GET', `/payments/receipts?decision=ALL&limit=200${q}`, { token: admin.token })).body.items.map((x: any) => x.id);
+      expect(await ids('&from=2026-11-27&to=2026-11-27')).toContain(r.receiptId);
+      expect(await ids('&from=2026-11-26&to=2026-11-26')).not.toContain(r.receiptId);
+    });
+
+    it('does not show another tenant’s receipts to any filter', async () => {
+      const mine = (await upload((await start()).body.id, trx(), jpeg())).body;
+      expect((await t.call('GET', '/payments/receipts?decision=ALL&limit=200', { token: otherAdmin.token })).body.items.map((x: any) => x.id)).not.toContain(mine.receiptId);
+    });
+
     it('is admin-only, and one tenant cannot see or decide another’s receipt', async () => {
       const ref = (await start()).body;
       const r = (await upload(ref.id, trx(), jpeg())).body;
