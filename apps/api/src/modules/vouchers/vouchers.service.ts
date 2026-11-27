@@ -6,15 +6,27 @@ import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { PlansService } from '../plans/plans.service.js';
-import type { CreateBatch, ListVouchers } from './vouchers.schemas.js';
+import { CSV_BOM, csvRow } from '../../common/csv.js';
+import { formatKhartoum } from '../../common/khartoum.js';
+import type { CreateBatch, ExportVouchers, ListVouchers } from './vouchers.schemas.js';
 
-export function presentVoucher(v: Voucher) {
+const EXPORT_PAGE = 1000;
+
+export interface VoucherNames {
+  plans: Map<string, { code: string; name: string }>;
+  resellers: Map<string, string>;
+}
+
+export function presentVoucher(v: Voucher, names?: VoucherNames) {
   return {
     id: v.id,
     code: v.username,
     planId: v.planId,
+    planCode: names?.plans.get(v.planId)?.code ?? null,
+    planName: names?.plans.get(v.planId)?.name ?? null,
     batchId: v.batchId,
     resellerId: v.resellerId,
+    resellerName: v.resellerId ? (names?.resellers.get(v.resellerId) ?? null) : null,
     status: v.status,
     soldAt: v.soldAt,
     activatedAt: v.activatedAt,
@@ -77,13 +89,19 @@ export class VouchersService {
     });
   }
 
-  async list(user: AuthUser, q: ListVouchers) {
+  /** The filters the list and the export share. */
+  private filtersFor(user: AuthUser, q: ExportVouchers): Prisma.VoucherWhereInput {
     const where = this.visibleTo(user, q.tenantId);
     if (q.status) where.status = q.status;
     if (q.batchId) where.batchId = q.batchId;
     if (q.planId) where.planId = q.planId;
     if (q.q) where.username = { startsWith: q.q };
     if (q.resellerId && user.role !== 'RESELLER') where.resellerId = q.resellerId;
+    return where;
+  }
+
+  async list(user: AuthUser, q: ListVouchers) {
+    const where = this.filtersFor(user, q);
     const rows = await this.db.voucher.findMany({
       where,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -91,7 +109,57 @@ export class VouchersService {
       ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}),
     });
     const page = pageOf(rows, q.limit);
-    return { items: page.items.map(presentVoucher), nextCursor: page.nextCursor };
+    const names = await this.namesFor(page.items);
+    return { items: page.items.map((v) => presentVoucher(v, names)), nextCursor: page.nextCursor };
+  }
+
+  /**
+   * The same vouchers as the list, as a CSV: one header row and one row per voucher, read from the database a
+   * page at a time so any number of rows is sent without being held in memory. Dates are Khartoum time.
+   */
+  async *exportCsv(user: AuthUser, q: ExportVouchers): AsyncGenerator<string> {
+    const where = this.filtersFor(user, q);
+    yield CSV_BOM + csvRow(['Code', 'Status', 'Plan code', 'Plan', 'Reseller', 'Batch', 'Sold at', 'Activated at', 'Expires at', 'Created at']);
+    let cursor: string | undefined;
+    for (;;) {
+      const rows = await this.db.voucher.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: EXPORT_PAGE,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      });
+      if (rows.length === 0) return;
+      const names = await this.namesFor(rows);
+      let out = '';
+      for (const v of rows) {
+        out += csvRow([
+          v.username,
+          v.status,
+          names.plans.get(v.planId)?.code,
+          names.plans.get(v.planId)?.name,
+          v.resellerId ? names.resellers.get(v.resellerId) : '',
+          v.batchId,
+          formatKhartoum(v.soldAt),
+          formatKhartoum(v.activatedAt),
+          formatKhartoum(v.expiresAt),
+          formatKhartoum(v.createdAt),
+        ]);
+      }
+      yield out;
+      if (rows.length < EXPORT_PAGE) return;
+      cursor = rows[rows.length - 1]!.id;
+    }
+  }
+
+  /** Plan and reseller names for a set of vouchers, in two queries, so a client needs no second lookup. */
+  private async namesFor(vouchers: Voucher[]): Promise<VoucherNames> {
+    const planIds = [...new Set(vouchers.map((v) => v.planId))];
+    const resellerIds = [...new Set(vouchers.flatMap((v) => (v.resellerId ? [v.resellerId] : [])))];
+    const [plans, resellers] = await Promise.all([
+      planIds.length ? this.db.plan.findMany({ where: { id: { in: planIds } }, select: { id: true, code: true, name: true } }) : [],
+      resellerIds.length ? this.db.reseller.findMany({ where: { id: { in: resellerIds } }, select: { id: true, name: true } }) : [],
+    ]);
+    return { plans: new Map(plans.map((p) => [p.id, { code: p.code, name: p.name }])), resellers: new Map(resellers.map((r) => [r.id, r.name])) };
   }
 
   async get(user: AuthUser, code: string) {
@@ -99,7 +167,7 @@ export class VouchersService {
     if (!v) throw new NotFoundException('Voucher not found');
     const usage = await this.db.voucherUsage.findUnique({ where: { username: code } });
     return {
-      ...presentVoucher(v),
+      ...presentVoucher(v, await this.namesFor([v])),
       usage: { octets: Number(usage?.closedOctets ?? 0n), seconds: usage?.closedSeconds ?? 0, lastSessionAt: usage?.lastSessionAt ?? null },
     };
   }
@@ -117,7 +185,7 @@ export class VouchersService {
       await blockVouchers(tx, [v.username]);
       await enqueueDisconnects(tx, [v.username], 'voucher-disabled', user.id);
       await this.audit.record({ tenantId: v.tenantId, actor: user.id, action: 'voucher.disable', entity: 'Voucher', entityId: v.id, meta: { code: v.username, was: v.status } }, tx);
-      return presentVoucher({ ...v, status: 'DISABLED' });
+      return presentVoucher({ ...v, status: 'DISABLED' }, await this.namesFor([v]));
     });
   }
 
@@ -129,7 +197,7 @@ export class VouchersService {
       if (count === 0) throw new ConflictException('Only a disabled voucher can be enabled');
       await unblockVouchers(tx, [v.username]);
       await this.audit.record({ tenantId: v.tenantId, actor: user.id, action: 'voucher.enable', entity: 'Voucher', entityId: v.id, meta: { code: v.username } }, tx);
-      return presentVoucher({ ...v, status: restored });
+      return presentVoucher({ ...v, status: restored }, await this.namesFor([v]));
     });
   }
 

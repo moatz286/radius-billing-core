@@ -1,9 +1,13 @@
-import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
+import { Readable } from 'node:stream';
+import { Body, Controller, Get, Header, Param, Post, Query, Res, StreamableFile } from '@nestjs/common';
 import { CurrentUser } from '@nestjs/authentication';
 import { Can } from '@nestjs/authorization';
+import { Throttle } from '@nestjs/throttler';
+import type { Response } from 'express';
 import { AccessPolicy } from '../../common/access.policy.js';
 import type { AuthUser } from '../auth/auth-user.js';
-import { codeSchema, createBatchSchema, listVouchersSchema, type CreateBatch, type ListVouchers } from './vouchers.schemas.js';
+import { khartoumToday } from '../../common/khartoum.js';
+import { codeSchema, createBatchSchema, exportVouchersSchema, listVouchersSchema, type CreateBatch, type ExportVouchers, type ListVouchers } from './vouchers.schemas.js';
 import { VouchersService } from './vouchers.service.js';
 
 @Controller()
@@ -20,6 +24,17 @@ export class VouchersController {
   @Get('vouchers')
   list(@CurrentUser() user: AuthUser, @Query({ schema: listVouchersSchema }) query: ListVouchers) {
     return this.vouchers.list(user, query);
+  }
+
+  /** Every voucher matching the list's filters, as a spreadsheet-ready CSV (UTF-8 with a byte order mark, Khartoum time). */
+  @Can(AccessPolicy, 'tenantAdmin')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @Header('Cache-Control', 'private, no-store')
+  @Get('vouchers/export')
+  async export(@CurrentUser() user: AuthUser, @Query({ schema: exportVouchersSchema }) query: ExportVouchers, @Res({ passthrough: true }) res: Response) {
+    res.setHeader('Content-Disposition', `attachment; filename="vouchers-${khartoumToday()}.csv"`);
+    return new StreamableFile(Readable.from(this.vouchers.exportCsv(user, query), { objectMode: false }));
   }
 
   @Can(AccessPolicy, 'seller')

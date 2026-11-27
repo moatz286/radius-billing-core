@@ -27,7 +27,7 @@ export interface TestApp {
   /** Calls the running app over HTTP. */
   call<T = any>(method: string, path: string, opts?: { token?: string; body?: unknown; raw?: { data: Buffer; type: string }; headers?: Record<string, string> }): Promise<ApiResponse<T>>;
   /** Like call, but returns the response bytes (for images). */
-  download(path: string, opts?: { token?: string }): Promise<{ status: number; type: string | null; data: Buffer }>;
+  download(path: string, opts?: { token?: string }): Promise<{ status: number; type: string | null; data: Buffer; headers: Headers }>;
   /** Creates a tenant. */
   tenant(slug?: string): Promise<{ id: string; slug: string }>;
   /** Creates a user with a known password and returns a bearer token for them. */
@@ -107,8 +107,10 @@ export async function startTestApp(dbName: string, opts: { reuse?: boolean; ocr?
   };
 
   const download: TestApp['download'] = async (path, opts = {}) => {
-    const res = await fetch(baseUrl + path, { headers: opts.token ? { authorization: `Bearer ${opts.token}` } : {} });
-    return { status: res.status, type: res.headers.get('content-type'), data: Buffer.from(await res.arrayBuffer()) };
+    const res = await fetch(baseUrl + path, {
+      headers: { 'x-forwarded-for': `10.${(++ipCounter >> 16) & 255}.${(ipCounter >> 8) & 255}.${ipCounter & 255}`, ...(opts.token && { authorization: `Bearer ${opts.token}` }) },
+    });
+    return { status: res.status, type: res.headers.get('content-type'), data: Buffer.from(await res.arrayBuffer()), headers: res.headers };
   };
 
   const self: TestApp = {

@@ -17,3 +17,6 @@ export function formatKhartoum(d: Date | null | undefined): string {
   if (!d) return '';
   return new Date(d.getTime() + OFFSET_MS).toISOString().slice(0, 19).replace('T', ' ');
 }
+
+/** Today's date in Khartoum, 2026-11-27. */
+export const khartoumToday = (now: Date = new Date()): string => formatKhartoum(now).slice(0, 10);

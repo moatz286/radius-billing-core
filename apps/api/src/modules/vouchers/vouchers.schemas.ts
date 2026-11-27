@@ -25,3 +25,7 @@ export const listVouchersSchema = pageSchema.extend({
 export type ListVouchers = z.infer<typeof listVouchersSchema>;
 
 export const codeSchema = z.string().trim().min(4).max(40).toUpperCase();
+
+/** The export takes the list's filters, but no paging: it sends every match. */
+export const exportVouchersSchema = listVouchersSchema.omit({ limit: true, cursor: true });
+export type ExportVouchers = z.infer<typeof exportVouchersSchema>;
