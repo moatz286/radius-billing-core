@@ -44,6 +44,17 @@ export class UsersRepository {
     return u && (await this.resellerIsActive(u)) ? { user: toAuthUser(u), passwordHash: u.passwordHash } : null;
   }
 
+  /** True when this token was signed out. A primary-key lookup, made on every request. */
+  async isTokenRevoked(jti: string): Promise<boolean> {
+    return (await this.db.revokedToken.count({ where: { jti } })) > 0;
+  }
+
+  /** Remembers a signed-out token until it would have expired, and forgets the ones that already have. */
+  async revokeToken(jti: string, userId: string, expiresAt: Date): Promise<void> {
+    await this.db.revokedToken.createMany({ data: [{ jti, userId, expiresAt }], skipDuplicates: true });
+    await this.db.revokedToken.deleteMany({ where: { expiresAt: { lt: new Date() } } });
+  }
+
   updatePasswordHash(id: string, passwordHash: string) {
     return this.db.user.update({ where: { id }, data: { passwordHash } });
   }

@@ -14,7 +14,10 @@ export class JwtAuth extends JwtBearerProvider<AuthUser> {
     registry.registerProvider(this, { order: 1 });
   }
 
-  validate({ sub }: JwtClaims): Promise<AuthUser | null> | null {
-    return sub ? this.users.findActiveById(sub) : null;
+  async validate({ sub, jti }: JwtClaims): Promise<AuthUser | null> {
+    if (!sub) return null;
+    // A signed-out token stops working at once, though it has not expired.
+    if (jti && (await this.users.isTokenRevoked(jti))) return null;
+    return this.users.findActiveById(sub);
   }
 }

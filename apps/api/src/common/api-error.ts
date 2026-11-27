@@ -20,7 +20,6 @@ export const ErrorCode = {
   NO_OPEN_SHIFT: 'NO_OPEN_SHIFT',
   SHIFT_CLOSED: 'SHIFT_CLOSED',
   TENDER_TOO_LOW: 'TENDER_TOO_LOW',
-  TOKEN_REVOKED: 'TOKEN_REVOKED',
 } as const;
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
 

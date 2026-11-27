@@ -34,6 +34,19 @@ describe.skipIf(!TEST_DB_URL)('API foundation: health, sign-in, roles', () => {
       expect(me.body).toMatchObject({ id: u.id, email: u.email });
     });
 
+    it('says when the token expires: expiresIn is seconds, expiresAt the same moment', async () => {
+      const u = await t.user({ role: 'SUPER_ADMIN' });
+      const before = Date.now();
+      const res = await t.call('POST', '/auth/login', { body: { email: u.email, password: TEST_PASSWORD } });
+      expect(res.body.tokenType).toBe('Bearer');
+      expect(Number.isInteger(res.body.expiresIn)).toBe(true);
+      // The token itself says how long it lives: exp - iat is expiresIn, in seconds.
+      const claims = JSON.parse(Buffer.from(res.body.accessToken.split('.')[1], 'base64url').toString());
+      expect(res.body.expiresIn).toBe(claims.exp - claims.iat);
+      expect(Date.parse(res.body.expiresAt)).toBeGreaterThanOrEqual(before + res.body.expiresIn * 1000);
+      expect(Date.parse(res.body.expiresAt)).toBeLessThanOrEqual(Date.now() + res.body.expiresIn * 1000);
+    });
+
     it('gives the same answer for a wrong password and an unknown email', async () => {
       const u = await t.user({ role: 'SUPER_ADMIN' });
       const wrong = await t.call('POST', '/auth/login', { body: { email: u.email, password: 'wrong-password' } });
@@ -96,6 +109,51 @@ describe.skipIf(!TEST_DB_URL)('API foundation: health, sign-in, roles', () => {
         statuses.push((await t.call('POST', '/auth/login', { headers: { 'x-forwarded-for': '203.0.113.9' }, body: { email: 'x@example.test', password: 'nope' } })).status);
       }
       expect(statuses).toContain(429);
+    });
+  });
+
+  describe('POST /auth/logout', () => {
+    const login = async (u: { email: string }) => (await t.call('POST', '/auth/login', { body: { email: u.email, password: TEST_PASSWORD } })).body.accessToken as string;
+
+    it('revokes the presented token at once, and only that one', async () => {
+      const u = await t.user({ role: 'SUPER_ADMIN' });
+      const phone = await login(u);
+      const laptop = await login(u);
+      expect((await t.call('GET', '/auth/me', { token: phone })).status).toBe(200);
+      const out = await t.call('POST', '/auth/logout', { token: phone });
+      expect(out.status).toBe(200);
+      expect(out.body).toEqual({ revoked: true });
+      expect((await t.call('GET', '/auth/me', { token: phone })).status).toBe(401); // signed out
+      expect((await t.call('GET', '/auth/me', { token: laptop })).status).toBe(200); // the other session lives on
+      expect((await t.call('POST', '/auth/logout', { token: phone })).status).toBe(401); // already signed out
+      // And the user can sign in again.
+      expect((await t.call('GET', '/auth/me', { token: await login(u) })).status).toBe(200);
+    });
+
+    it('needs a valid token, remembers the revocation only until the token expires, and is audited', async () => {
+      expect((await t.call('POST', '/auth/logout')).status).toBe(401);
+      expect((await t.call('POST', '/auth/logout', { token: 'not.a.jwt' })).status).toBe(401);
+      const u = await t.user({ role: 'SUPER_ADMIN' });
+      const token = await login(u);
+      const jti = JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString()).jti;
+      await t.call('POST', '/auth/logout', { token });
+      const row = await t.db.revokedToken.findUniqueOrThrow({ where: { jti } });
+      expect(row.userId).toBe(u.id);
+      expect(row.expiresAt.getTime()).toBeGreaterThan(Date.now());
+      expect(await t.db.auditLog.count({ where: { actor: u.id, action: 'auth.logout' } })).toBe(1);
+      // Rows for tokens that have expired anyway are forgotten the next time anyone signs out.
+      await t.db.revokedToken.create({ data: { jti: 'long-expired', userId: u.id, expiresAt: new Date(Date.now() - 60_000) } });
+      await t.call('POST', '/auth/logout', { token: await login(u) });
+      expect(await t.db.revokedToken.count({ where: { jti: 'long-expired' } })).toBe(0);
+    });
+
+    it('does not let one user sign out another', async () => {
+      const a = await t.user({ role: 'SUPER_ADMIN' });
+      const b = await t.user({ role: 'SUPER_ADMIN' });
+      const tokenA = await login(a);
+      const tokenB = await login(b);
+      await t.call('POST', '/auth/logout', { token: tokenA });
+      expect((await t.call('GET', '/auth/me', { token: tokenB })).status).toBe(200);
     });
   });
 });
