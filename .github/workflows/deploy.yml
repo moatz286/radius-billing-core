@@ -24,7 +24,8 @@ env:
   #           RADACCT_RETENTION_MODE (off|dry-run|archive|drop; default dry-run),
   #           RADACCT_ARCHIVE_BUCKET (required for archive and drop),
   #           RECEIPTS_BUCKET (required: the API stores payment receipts there),
-  #           CORS_ORIGINS (comma-separated browser origins allowed to call the API)
+  #           CORS_ORIGINS (comma-separated browser origins allowed to call the API),
+  #           WG_HUB_PUBLIC_KEY, WG_HUB_ENDPOINT, WG_HUB_TUNNEL_IP (infra/terraform `hub` output; per environment)
   DEPLOY_ENV: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
 
 jobs:
@@ -131,6 +132,9 @@ jobs:
       - name: Deploy to Cloud Run
         env:
           SECRETS: ${{ matrix.secrets }}
+          WG_HUB_PUBLIC_KEY: ${{ vars.WG_HUB_PUBLIC_KEY }}
+          WG_HUB_ENDPOINT: ${{ vars.WG_HUB_ENDPOINT }}
+          WG_HUB_TUNNEL_IP: ${{ vars.WG_HUB_TUNNEL_IP }}
         run: |
           SERVICE="radius-${{ matrix.name }}-${DEPLOY_ENV}"
           IMAGE="${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.GAR_REPOSITORY }}/radius-${{ matrix.name }}:${{ github.sha }}"
@@ -140,6 +144,10 @@ jobs:
           if [ "${{ matrix.name }}" = "api" ]; then
             ENVVARS+="@RECEIPTS_BUCKET=${{ vars.RECEIPTS_BUCKET }}@OCR_ENGINE=vision"
             if [ -n "${{ vars.CORS_ORIGINS }}" ]; then ENVVARS+="@CORS_ORIGINS=${{ vars.CORS_ORIGINS }}"; fi
+            # The hub's details, for the router set-up script (infra/terraform `hub` output).
+            for v in WG_HUB_PUBLIC_KEY WG_HUB_ENDPOINT WG_HUB_TUNNEL_IP; do
+              val="${!v:-}"; if [ -n "$val" ]; then ENVVARS+="@$v=$val"; fi
+            done
           fi
           # radacct retention (job-worker): dry-run unless the repository variable says otherwise.
           if [ "${{ matrix.name }}" = "job-worker" ]; then

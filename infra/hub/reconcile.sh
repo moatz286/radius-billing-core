@@ -11,6 +11,10 @@
 set -euo pipefail
 umask 077
 
+# One pass at a time: the timer, the first boot and a person may all start one.
+exec 9>/var/lock/radius-reconcile.lock
+flock -n 9 || exit 0
+
 MD=http://metadata.google.internal/computeMetadata/v1
 attr() { curl -sf -H 'Metadata-Flavor: Google' "$MD/instance/attributes/$1"; }
 PROJECT=$(attr project); REGION=$(attr region); REPO=$(attr repository); ENVN=$(attr environment)
