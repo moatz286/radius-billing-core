@@ -187,10 +187,28 @@ describe.skipIf(!PG)('reapStaleSessions', () => {
     expect(await usageFor('CODE1')).toBeUndefined();
   });
 
-  it('lets only one run proceed at a time', async () => {
+  it('lets only one run proceed at a time: a run that finds another holding the lock skips, and touches nothing', async () => {
+    for (let i = 0; i < 5; i++) await session({ start: ago(120), upd: ago(40) });
+    // Another run, held open by the test itself, so there is no race to win.
+    const other = await connect();
+    try {
+      expect((await other.query<{ ok: boolean }>(`SELECT pg_try_advisory_lock(hashtext('reap_sessions')) AS ok`)).rows[0].ok).toBe(true);
+      const results = await Promise.all([reap(), reap(), reap()]);
+      expect(results.every((r) => r.skipped && r.reaped === 0)).toBe(true);
+      expect((await reap({ dryRun: true })).skipped).toBe(true);
+    } finally {
+      await other.query('SELECT pg_advisory_unlock_all()');
+      await other.end();
+    }
+    // With the lock free again the work is done, once.
+    const after = await reap();
+    expect(after).toMatchObject({ skipped: false, reaped: 5 });
+  });
+
+  it('never reaps a session twice when runs overlap, however they interleave', async () => {
     for (let i = 0; i < 5; i++) await session({ start: ago(120), upd: ago(40) });
     const results = await Promise.all([reap(), reap(), reap()]);
-    expect(results.filter((r) => r.skipped)).toHaveLength(2);
+    // Some may skip and some may run one after another; either way each session is closed exactly once.
     expect(results.reduce((n, r) => n + r.reaped, 0)).toBe(5);
   });
 
