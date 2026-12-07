@@ -21,6 +21,8 @@ export const envSchema = z.object({
     .regex(/^[1-9]\d*(ms|s|m|h|d)$/, 'Use a number and a unit, such as 30m or 12h')
     .transform((v) => v as `${number}${'ms' | 's' | 'm' | 'h' | 'd'}`)
     .default('12h'),
+  /** Shared counters across API instances (the customer app's login lockout). Unset: each instance counts alone, in its own memory. */
+  REDIS_URL: z.string().regex(/^rediss?:\/\//, 'Use a redis:// or rediss:// URL').optional(),
   /** Comma-separated browser origins allowed to call the API. Empty: none. */
   CORS_ORIGINS: z.string().default('').transform(list),
   /** Enables POST /auth/bootstrap while no super admin exists. Unset: disabled. */

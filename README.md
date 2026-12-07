@@ -59,6 +59,7 @@ Run `npm run typecheck`, not only `tsc -p tsconfig.json`: the root config misses
 | `RECEIPTS_BUCKET`, `SECRET_ENCRYPTION_KEY` (32 bytes, base64) | required in production |
 | `BOOTSTRAP_TOKEN` | enables the one-time `POST /auth/bootstrap` that creates the first super admin |
 | `OCR_ENGINE` (`none`, `vision` or `tesseract`), `VISION_LANGUAGE_HINTS` (`ar,en`) | optional; deployed with `vision`. `tesseract` needs the image built with `WITH_OCR=true` |
+| `REDIS_URL` | optional; makes the customer app's login lockout count in Redis, shared by every API instance. Unset: each instance counts alone |
 | `CORS_ORIGINS`, `TOKEN_TTL` (`12h`), `PORT` | optional |
 
 The environment is validated at startup and every problem is named at once.

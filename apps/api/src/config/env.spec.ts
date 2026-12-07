@@ -35,6 +35,11 @@ describe('loadEnv', () => {
     expect(loadEnv({ ...base, TOKEN_TTL: '30m' }).TOKEN_TTL).toBe('30m');
     for (const bad of ['forever', '12', '-5h', '1.5h', 'h']) expect(() => loadEnv({ ...base, TOKEN_TTL: bad })).toThrow('TOKEN_TTL');
   });
+  it('takes an optional Redis URL', () => {
+    expect(loadEnv(base).REDIS_URL).toBeUndefined();
+    expect(loadEnv({ ...base, REDIS_URL: 'rediss://:pw@10.0.0.1:6379' }).REDIS_URL).toBe('rediss://:pw@10.0.0.1:6379');
+    expect(() => loadEnv({ ...base, REDIS_URL: 'http://x' })).toThrow('REDIS_URL');
+  });
   it('rejects a short bootstrap token', () => {
     expect(() => loadEnv({ ...base, BOOTSTRAP_TOKEN: 'short' })).toThrow('BOOTSTRAP_TOKEN');
   });

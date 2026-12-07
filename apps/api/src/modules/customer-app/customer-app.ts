@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { Body, Controller, ForbiddenException, Get, Headers, HttpCode, HttpStatus, Injectable, Post, Query, UnauthorizedException } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, Headers, HttpCode, HttpStatus, Injectable, Post, Query, UnauthorizedException, type OnModuleDestroy } from '@nestjs/common';
 import { Public } from '@nestjs/authentication';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
@@ -14,6 +14,7 @@ import type { AuthUser } from '../auth/auth-user.js';
 import { passwordSchema } from '../subscribers/subscribers.schemas.js';
 import { SubscribersService } from '../subscribers/subscribers.service.js';
 import { readCustomerApp, type CustomerAppPermission, type CustomerAppSettings } from './customer-app.settings.js';
+import { createLockout } from './login-lockout.js';
 import { CustomerTokens } from './customer-token.js';
 
 export const appLoginSchema = z.object({ username: z.string().trim().toLowerCase().min(1).max(60), password: z.string().min(1).max(64) });
@@ -24,9 +25,6 @@ export const appAddOnSchema = z.object({ addOnId: z.uuid() });
 export type AppAddOn = z.infer<typeof appAddOnSchema>;
 export const appPasswordSchema = z.object({ currentPassword: z.string().min(1).max(64), newPassword: passwordSchema });
 export type AppPassword = z.infer<typeof appPasswordSchema>;
-
-const MAX_FAILURES = 5;
-const LOCK_MS = 15 * 60_000;
 
 interface Session {
   sub: Subscriber;
@@ -39,16 +37,20 @@ interface Session {
 const sameSecret = (a: string, b: string) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 
 @Injectable()
-export class CustomerAppService {
+export class CustomerAppService implements OnModuleDestroy {
   private readonly tokens = new CustomerTokens(loadEnv().JWT_SECRET);
-  /** Wrong passwords per username, kept in this process: five in a row lock the account for 15 minutes. */
-  private readonly failures = new Map<string, { count: number; until: number }>();
+  /** Wrong passwords per username: five in a row lock the account for 15 minutes, counted in Redis so every instance agrees. */
+  private readonly lockout = createLockout(loadEnv().REDIS_URL);
 
   constructor(
     private readonly db: DatabaseService,
     private readonly audit: AuditService,
     private readonly subscribers: SubscribersService,
   ) {}
+
+  onModuleDestroy() {
+    return this.lockout.close();
+  }
 
   private async passwordOf(username: string): Promise<string | null> {
     return (await this.db.radcheck.findFirst({ where: { username, attribute: ATTR.password }, select: { value: true } }))?.value ?? null;
@@ -60,19 +62,16 @@ export class CustomerAppService {
 
   async login(input: AppLogin) {
     const now = Date.now();
-    const lock = this.failures.get(input.username);
-    if (lock && lock.until > now) throw new CodedHttpException(HttpStatus.TOO_MANY_REQUESTS, ErrorCode.APP_ACCOUNT_LOCKED, 'Too many wrong passwords; try again in a few minutes');
+    if (await this.lockout.isLocked(input.username)) throw new CodedHttpException(HttpStatus.TOO_MANY_REQUESTS, ErrorCode.APP_ACCOUNT_LOCKED, 'Too many wrong passwords; try again in a few minutes');
     const sub = await this.db.subscriber.findUnique({ where: { username: input.username } });
     const stored = sub ? await this.passwordOf(sub.username) : null;
     // With no such account this still compares, so the time does not say whether the name exists.
     const ok = sameSecret(input.password, stored ?? '\u0000no-such-account') && !!sub && stored !== null;
     if (!ok || !sub) {
-      // A lock that has run out starts the count again.
-      const count = (lock && (lock.until === 0 || lock.until > now) ? lock.count : 0) + 1;
-      this.failures.set(input.username, { count, until: count >= MAX_FAILURES ? now + LOCK_MS : 0 });
+      await this.lockout.fail(input.username);
       throw new UnauthorizedException('Wrong username or password');
     }
-    this.failures.delete(input.username);
+    await this.lockout.clear(input.username);
     if (sub.status === 'TRASHED') throw new UnauthorizedException('Wrong username or password');
     if (sub.status === 'DISABLED') throw conflict(ErrorCode.SUBSCRIBER_DISABLED, 'This account is suspended; contact your provider');
     if (!(await this.settingsOf(sub.tenantId)).enabled) throw new ForbiddenException({ statusCode: 403, error: 'Forbidden', message: 'The customer app is not available', code: ErrorCode.APP_NOT_ENABLED });
