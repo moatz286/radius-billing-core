@@ -73,6 +73,20 @@ model User {
   locale       String    @default("ar")
   isActive     Boolean   @default(true)
   lastLoginAt  DateTime?
+  staffRoleId  String?   @db.Uuid // a TENANT_ADMIN with a role may do only what it lists; without one, everything
+}
+
+/// A set of things an administrator may do (see the permission catalog in the code), for staff who should not have the keys to everything.
+model StaffRole {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  name        String
+  description String?
+  permissions String[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([tenantId, name])
 }
 
 // A cashier's till session. Raw SQL adds a partial unique index: one open shift per user

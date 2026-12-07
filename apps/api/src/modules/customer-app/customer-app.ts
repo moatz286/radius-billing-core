@@ -93,7 +93,7 @@ export class CustomerAppService implements OnModuleDestroy {
     const settings = await this.settingsOf(sub.tenantId);
     if (!settings.enabled) throw new ForbiddenException({ statusCode: 403, error: 'Forbidden', message: 'The customer app is not available', code: ErrorCode.APP_NOT_ENABLED });
     if (need && !settings[need]) throw new ForbiddenException({ statusCode: 403, error: 'Forbidden', message: 'Your provider has not enabled this', code: ErrorCode.APP_PERMISSION_DENIED, permission: need });
-    const actor: AuthUser = { id: sub.id, tenantId: sub.tenantId, resellerId: sub.resellerId, role: sub.resellerId ? 'RESELLER' : 'TENANT_ADMIN', email: '', locale: 'ar' };
+    const actor: AuthUser = { id: sub.id, tenantId: sub.tenantId, resellerId: sub.resellerId, role: sub.resellerId ? 'RESELLER' : 'TENANT_ADMIN', email: '', locale: 'ar', permissions: null };
     return { sub, settings, actor };
   }
 

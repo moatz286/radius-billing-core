@@ -13,6 +13,7 @@ import {
   type UpdatePlan,
 } from './plans.schemas.js';
 import { PlansService } from './plans.service.js';
+import { Staff } from '../../common/staff.decorator.js';
 
 const idSchema = z.uuid();
 
@@ -20,7 +21,7 @@ const idSchema = z.uuid();
 export class PlansController {
   constructor(private readonly plans: PlansService) {}
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('plans.manage')
   @Post()
   create(@CurrentUser() user: AuthUser, @Body({ schema: createPlanSchema }) body: CreatePlan) {
     return this.plans.create(user, body);
@@ -39,7 +40,7 @@ export class PlansController {
     return this.plans.get(user, id);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('plans.manage')
   @Patch(':id')
   update(
     @CurrentUser() user: AuthUser,

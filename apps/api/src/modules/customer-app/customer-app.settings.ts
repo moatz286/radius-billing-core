@@ -1,12 +1,11 @@
 import { Body, Controller, Get, Injectable, Patch, Query } from '@nestjs/common';
 import { CurrentUser } from '@nestjs/authentication';
-import { Can } from '@nestjs/authorization';
 import { z } from 'zod';
 import { DatabaseService } from '@app/database';
-import { AccessPolicy } from '../../common/access.policy.js';
 import { tenantScope } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
+import { Staff } from '../../common/staff.decorator.js';
 
 /** What a provider lets its customers do in the customer app. `enabled` is the master switch. */
 export interface CustomerAppSettings {
@@ -66,13 +65,13 @@ export class CustomerAppSettingsService {
 export class CustomerAppSettingsController {
   constructor(private readonly settings: CustomerAppSettingsService) {}
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.setup')
   @Get()
   get(@CurrentUser() user: AuthUser, @Query({ schema: tenantQuery }) q: z.infer<typeof tenantQuery>) {
     return this.settings.get(user, q.tenantId);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.setup')
   @Patch()
   patch(@CurrentUser() user: AuthUser, @Body({ schema: patchCustomerAppSchema }) body: PatchCustomerApp) {
     return this.settings.patch(user, body);

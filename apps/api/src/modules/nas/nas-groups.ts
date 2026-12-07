@@ -1,13 +1,12 @@
 import { Body, ConflictException, Controller, Delete, Get, HttpCode, Injectable, NotFoundException, Param, Patch, Post, Query } from '@nestjs/common';
 import { CurrentUser } from '@nestjs/authentication';
-import { Can } from '@nestjs/authorization';
 import { z } from 'zod';
 import { DatabaseService, type NasGroup } from '@app/database';
-import { AccessPolicy } from '../../common/access.policy.js';
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { tenantScope } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
+import { Staff } from '../../common/staff.decorator.js';
 
 const present = (g: NasGroup, devices: number) => ({ id: g.id, name: g.name, notes: g.notes, devices, createdAt: g.createdAt });
 
@@ -92,25 +91,25 @@ const idSchema = z.uuid();
 export class NasGroupsController {
   constructor(private readonly groups: NasGroupsService) {}
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('devices.manage')
   @Post()
   create(@CurrentUser() user: AuthUser, @Body({ schema: createGroupSchema }) body: CreateGroup) {
     return this.groups.create(user, body);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('devices.manage')
   @Get()
   list(@CurrentUser() user: AuthUser, @Query({ schema: listGroupsSchema }) query: ListGroups) {
     return this.groups.list(user, query);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('devices.manage')
   @Patch(':id')
   update(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Body({ schema: updateGroupSchema }) body: UpdateGroup) {
     return this.groups.update(user, id, body);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('devices.manage')
   @Delete(':id')
   @HttpCode(200)
   remove(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string) {

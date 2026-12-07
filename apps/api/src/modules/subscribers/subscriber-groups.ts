@@ -8,6 +8,7 @@ import { isUniqueViolation } from '../../common/db-errors.js';
 import { tenantScope } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
+import { Staff } from '../../common/staff.decorator.js';
 
 const present = (g: SubscriberGroup, subscribers: number) => ({ id: g.id, name: g.name, notes: g.notes, subscribers, createdAt: g.createdAt });
 
@@ -92,7 +93,7 @@ const idSchema = z.uuid();
 export class SubscriberGroupsController {
   constructor(private readonly groups: SubscriberGroupsService) {}
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.setup')
   @Post()
   create(@CurrentUser() user: AuthUser, @Body({ schema: createGroupSchema }) body: CreateGroup) {
     return this.groups.create(user, body);
@@ -104,13 +105,13 @@ export class SubscriberGroupsController {
     return this.groups.list(user, query);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.setup')
   @Patch(':id')
   update(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Body({ schema: updateGroupSchema }) body: UpdateGroup) {
     return this.groups.update(user, id, body);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.setup')
   @Delete(':id')
   @HttpCode(200)
   remove(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string) {

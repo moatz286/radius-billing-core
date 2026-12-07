@@ -6,6 +6,7 @@ import { AccessPolicy } from '../../common/access.policy.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { DistributorsService, distributorLogSchema, distributorsQuerySchema, type DistributorLog, type DistributorsQuery } from './distributors.service.js';
 import { ReportsService, rangeSchema, type Range } from './reports.service.js';
+import { Staff } from '../../common/staff.decorator.js';
 
 @Controller('reports')
 export class ReportsController {
@@ -14,7 +15,7 @@ export class ReportsController {
     private readonly distributors: DistributorsService,
   ) {}
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('reports.view')
   @Get('summary')
   summary(@CurrentUser() user: AuthUser, @Query('tenantId') tenantId?: string) {
     return this.reports.summary(user, tenantId);

@@ -9,12 +9,13 @@ import type { AuthUser } from '../auth/auth-user.js';
 import { khartoumToday } from '../../common/khartoum.js';
 import { codeSchema, createBatchSchema, exportVouchersSchema, listVouchersSchema, type CreateBatch, type ExportVouchers, type ListVouchers } from './vouchers.schemas.js';
 import { VouchersService } from './vouchers.service.js';
+import { Staff } from '../../common/staff.decorator.js';
 
 @Controller()
 export class VouchersController {
   constructor(private readonly vouchers: VouchersService) {}
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('vouchers.manage')
   @Post('voucher-batches')
   createBatch(@CurrentUser() user: AuthUser, @Body({ schema: createBatchSchema }) body: CreateBatch) {
     return this.vouchers.createBatch(user, body);
@@ -27,7 +28,7 @@ export class VouchersController {
   }
 
   /** Every voucher matching the list's filters, as a spreadsheet-ready CSV (UTF-8 with a byte order mark, Khartoum time). */
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('vouchers.manage')
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Header('Content-Type', 'text/csv; charset=utf-8')
   @Header('Cache-Control', 'private, no-store')
@@ -43,13 +44,13 @@ export class VouchersController {
     return this.vouchers.get(user, code);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('vouchers.manage')
   @Post('vouchers/:code/disable')
   disable(@CurrentUser() user: AuthUser, @Param('code', { schema: codeSchema }) code: string) {
     return this.vouchers.disable(user, code);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('vouchers.manage')
   @Post('vouchers/:code/enable')
   enable(@CurrentUser() user: AuthUser, @Param('code', { schema: codeSchema }) code: string) {
     return this.vouchers.enable(user, code);

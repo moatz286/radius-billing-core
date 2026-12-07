@@ -13,6 +13,7 @@ import {
   type UpdateReseller,
 } from './resellers.schemas.js';
 import { ResellersService } from './resellers.service.js';
+import { Staff } from '../../common/staff.decorator.js';
 
 const idSchema = z.uuid();
 
@@ -20,7 +21,7 @@ const idSchema = z.uuid();
 export class ResellersController {
   constructor(private readonly resellers: ResellersService) {}
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('resellers.manage')
   @Post()
   create(@CurrentUser() user: AuthUser, @Body({ schema: createResellerSchema }) body: CreateReseller) {
     return this.resellers.create(user, body);
@@ -38,7 +39,7 @@ export class ResellersController {
     return this.resellers.get(user, id);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('resellers.manage')
   @Patch(':id')
   update(
     @CurrentUser() user: AuthUser,

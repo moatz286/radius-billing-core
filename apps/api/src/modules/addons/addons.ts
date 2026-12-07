@@ -9,6 +9,7 @@ import { moneySchema } from '../../common/money.js';
 import { tenantScope } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
+import { Staff } from '../../common/staff.decorator.js';
 
 export const presentAddOn = (a: AddOn) => ({ id: a.id, code: a.code, name: a.name, price: a.price.toFixed(2), extraMiB: a.extraMiB, extraSeconds: a.extraSeconds, isActive: a.isActive });
 
@@ -81,7 +82,7 @@ const idSchema = z.uuid();
 export class AddOnsController {
   constructor(private readonly addons: AddOnsService) {}
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.setup')
   @Post()
   create(@CurrentUser() user: AuthUser, @Body({ schema: createAddOnSchema }) body: CreateAddOn) {
     return this.addons.create(user, body);
@@ -93,7 +94,7 @@ export class AddOnsController {
     return this.addons.list(user, query);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.setup')
   @Patch(':id')
   update(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Body({ schema: updateAddOnSchema }) body: UpdateAddOn) {
     return this.addons.update(user, id, body);

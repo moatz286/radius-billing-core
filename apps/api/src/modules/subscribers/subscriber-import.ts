@@ -1,10 +1,8 @@
 import { Body, Controller, Injectable, Post } from '@nestjs/common';
 import { CurrentUser } from '@nestjs/authentication';
-import { Can } from '@nestjs/authorization';
 import { z } from 'zod';
 import { DatabaseService } from '@app/database';
 import { blockVouchers, provisionSubscriber, setExpiration } from '@app/radius';
-import { AccessPolicy } from '../../common/access.policy.js';
 import { parseCsv } from '../../common/csv.js';
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { khartoumDayEnd } from '../../common/khartoum.js';
@@ -15,6 +13,7 @@ import type { AuthUser } from '../auth/auth-user.js';
 import { newSubscriberPassword } from './subscribers.service.js';
 import { passwordSchema, usernameSchema } from './subscribers.schemas.js';
 import { normalizeMac } from '@app/radius';
+import { Staff } from '../../common/staff.decorator.js';
 
 export const IMPORT_MAX_ROWS = 2000;
 
@@ -237,7 +236,7 @@ export class SubscriberImportController {
   constructor(private readonly imports: SubscriberImportService) {}
 
   /** Checks a file (the default) or imports it. No one is charged: balances and end dates are taken as they are. */
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.import')
   @Post()
   run(@CurrentUser() user: AuthUser, @Body({ schema: importSchema }) body: ImportBody) {
     return this.imports.import(user, body);

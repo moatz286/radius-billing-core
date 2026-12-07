@@ -22,6 +22,7 @@ import {
   type Topup,
 } from './payments.schemas.js';
 import { PaymentsApiService } from './payments.service.js';
+import { Staff } from '../../common/staff.decorator.js';
 
 const idSchema = z.uuid();
 const slugSchema = z.string().trim().min(1).max(60).toLowerCase();
@@ -75,13 +76,13 @@ export class PaymentsController {
 
   // ---- Admin: the review queue.
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('payments.review')
   @Get('payments/receipts')
   list(@CurrentUser() user: AuthUser, @Query({ schema: listReceiptsSchema }) query: ListReceipts) {
     return this.payments.listReceipts(user, query);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('payments.review')
   @Header('Cache-Control', 'private, no-store')
   @Get('payments/receipts/:id/image')
   async image(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string) {
@@ -89,39 +90,39 @@ export class PaymentsController {
     return new StreamableFile(blob.data, { type: blob.contentType });
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('payments.review')
   @Post('payments/receipts/:id/approve')
   approve(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string) {
     return this.payments.approve(user, id);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('payments.review')
   @Post('payments/receipts/:id/reject')
   reject(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Body({ schema: rejectSchema }) body: Reject) {
     return this.payments.reject(user, id, body.reason);
   }
 
   /** The body is a screenshot of the bank statement (image/jpeg, image/png or image/webp). */
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('payments.review')
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post('payments/statements/preview')
   previewStatement(@Req() req: Request) {
     return this.payments.previewStatement(req.body);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('payments.review')
   @Post('payments/statement-lines')
   addStatementLines(@CurrentUser() user: AuthUser, @Body({ schema: statementLinesSchema }) body: StatementLines) {
     return this.payments.addStatementLines(user, body);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('payments.settings')
   @Get('payments/settings')
   getSettings(@CurrentUser() user: AuthUser, @Query('tenantId') tenantId?: string) {
     return this.payments.getSettings(user, tenantId);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('payments.settings')
   @Put('payments/settings')
   updateSettings(@CurrentUser() user: AuthUser, @Body({ schema: paymentSettingsSchema }) body: PaymentSettings) {
     return this.payments.updateSettings(user, body);

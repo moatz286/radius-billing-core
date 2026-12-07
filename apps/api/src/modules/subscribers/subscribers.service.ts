@@ -4,6 +4,7 @@ import { DatabaseService, Prisma, type Plan, type Subscriber, type SubscriberEnt
 import { ATTR, TRASH_RETENTION_DAYS, alignToHour, blockVouchers, deprovisionVouchers, enqueueDisconnects, provisionSubscriber, readSubscriberPolicy, resetUsage, setExpiration, setMac, setStaticIp, setSubscriberGroup, setSubscriberPassword, unblockVouchers } from '@app/radius';
 import { CodedHttpException, ErrorCode, conflict } from '../../common/api-error.js';
 import { isUniqueViolation } from '../../common/db-errors.js';
+import { mayDo, type Permission } from '../../common/permissions.js';
 import { Decimal, fmt, saleTotal } from '../../common/money.js';
 import { pageOf } from '../../common/pagination.js';
 import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js';
@@ -422,13 +423,13 @@ export class SubscribersService {
     const sub = await this.find(user, id);
     let plan: Plan | null = null;
     if (c.planId !== undefined && c.planId !== sub.planId) {
-      if (user.role === 'RESELLER') throw new ForbiddenException('Only an admin changes a plan without a sale; renew onto the new plan instead');
+      if (user.role === 'RESELLER' || !mayDo(user, 'subscribers.adjust')) throw new ForbiddenException('Only an admin changes a plan without a sale; renew onto the new plan instead');
       plan = await this.plans.find(user, c.planId);
       if (plan.tenantId !== sub.tenantId) throw new NotFoundException('Plan not found');
     }
     const { fullName, phone, address, notes, staticIp, boundMac, resellerId } = c;
     if (resellerId !== undefined) {
-      if (user.role === 'RESELLER') throw new ForbiddenException('Only an admin hands a customer to another reseller');
+      if (user.role === 'RESELLER' || !mayDo(user, 'subscribers.adjust')) throw new ForbiddenException('Only an admin hands a customer to another reseller');
       if (resellerId && !(await this.db.reseller.findFirst({ where: { id: resellerId, tenantId: sub.tenantId, isActive: true } }))) throw new NotFoundException('Reseller not found');
     }
     const data: Prisma.SubscriberUncheckedUpdateInput = { fullName, phone, address, notes, staticIp, resellerId };
@@ -889,6 +890,9 @@ export class SubscribersService {
   async bulk(user: AuthUser, input: Bulk, key: string | undefined) {
     const adminOnly = !['renew', 'disconnect', 'addBalance', 'setAutoRenew', 'assignGroup'].includes(input.action);
     if (adminOnly && user.role === 'RESELLER') throw new ForbiddenException('Only an admin does this to many subscribers');
+    const needs: Partial<Record<Bulk['action'], Permission>> = { disable: 'subscribers.suspend', enable: 'subscribers.suspend', delete: 'subscribers.delete', changePlan: 'subscribers.adjust', assignReseller: 'subscribers.adjust', setExpiry: 'subscribers.adjust', addDebt: 'subscribers.adjust' };
+    const need = needs[input.action];
+    if (need && !mayDo(user, need)) throw new ForbiddenException('Your role does not allow this');
     const idempotencyKey = ['renew', 'addBalance', 'addDebt'].includes(input.action) ? requireKey(key) : '';
     let ids = input.ids;
     if (!ids) {

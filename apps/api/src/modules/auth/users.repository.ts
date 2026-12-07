@@ -9,15 +9,17 @@ type UserRow = {
   role: AuthUser['role'];
   email: string;
   locale: string;
+  staffRoleId?: string | null;
 };
 
-const toAuthUser = (u: UserRow): AuthUser => ({
+const toAuthUser = (u: UserRow, permissions: string[] | null = null): AuthUser => ({
   id: u.id,
   tenantId: u.tenantId,
   resellerId: u.resellerId,
   role: u.role,
   email: u.email,
   locale: u.locale,
+  permissions,
 });
 
 @Injectable()
@@ -28,7 +30,13 @@ export class UsersRepository {
   async findActiveById(id: string): Promise<AuthUser | null> {
     const u = await this.db.user.findFirst({ where: { id, isActive: true } });
     if (!u || !(await this.resellerIsActive(u))) return null;
-    return toAuthUser(u);
+    return toAuthUser(u, await this.permissionsOf(u));
+  }
+
+  /** The permissions of an administrator's staff role, read on every request so an edited role applies at once; null when they have none. A role that has gone grants nothing. */
+  private async permissionsOf(u: UserRow): Promise<string[] | null> {
+    if (u.role !== 'TENANT_ADMIN' || !u.staffRoleId) return null;
+    return (await this.db.staffRole.findUnique({ where: { id: u.staffRoleId }, select: { permissions: true } }))?.permissions ?? [];
   }
 
   /** A reseller account works only while its reseller does: deactivating one cuts off its staff. */
@@ -41,7 +49,7 @@ export class UsersRepository {
   /** The user and their hash, for sign-in only. The hash never leaves this module's callers' scope. */
   async findCredentials(email: string): Promise<{ user: AuthUser; passwordHash: string } | null> {
     const u = await this.db.user.findFirst({ where: { email: email.toLowerCase(), isActive: true } });
-    return u && (await this.resellerIsActive(u)) ? { user: toAuthUser(u), passwordHash: u.passwordHash } : null;
+    return u && (await this.resellerIsActive(u)) ? { user: toAuthUser(u, await this.permissionsOf(u)), passwordHash: u.passwordHash } : null;
   }
 
   /** True when this token was signed out. A primary-key lookup, made on every request. */

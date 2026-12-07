@@ -14,6 +14,7 @@ import {
   type Sale,
 } from './wallet.schemas.js';
 import { WalletService } from './wallet.service.js';
+import { Staff } from '../../common/staff.decorator.js';
 
 const idSchema = z.uuid();
 const keyHeader = (name = 'idempotency-key') => Headers(name);
@@ -39,7 +40,7 @@ export class WalletController {
     return this.wallet.sell(user, body, requireIdempotencyKey(key));
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('wallet.adjust')
   @Post('resellers/:id/adjustments')
   adjust(
     @CurrentUser() user: AuthUser,
@@ -50,7 +51,7 @@ export class WalletController {
     return this.wallet.adjust(user, id, body, requireIdempotencyKey(key));
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('sales.refund')
   @Post('sales/:id/refund')
   refund(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string) {
     return this.wallet.refundSale(user, id);

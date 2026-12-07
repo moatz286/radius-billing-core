@@ -9,6 +9,7 @@ import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { designConfigSchema, LAYOUTS, renderCards, type DesignConfig, type Layout } from './card-render.js';
+import { Staff } from '../../common/staff.decorator.js';
 
 const present = (d: CardDesign) => ({ id: d.id, name: d.name, layout: d.layout, config: designConfigSchema.parse(d.config), isDefault: d.isDefault, createdAt: d.createdAt, updatedAt: d.updatedAt });
 
@@ -135,7 +136,7 @@ const CSP = "default-src 'none'; img-src https:; style-src 'unsafe-inline'";
 export class CardDesignsController {
   constructor(private readonly designs: CardDesignsService) {}
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('cards.manage')
   @Post()
   create(@CurrentUser() user: AuthUser, @Body({ schema: createDesignSchema }) body: CreateDesign) {
     return this.designs.create(user, body);
@@ -161,13 +162,13 @@ export class CardDesignsController {
     return this.designs.preview(user, id);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('cards.manage')
   @Patch(':id')
   update(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Body({ schema: updateDesignSchema }) body: UpdateDesign) {
     return this.designs.update(user, id, body);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('cards.manage')
   @Delete(':id')
   @HttpCode(200)
   remove(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string) {

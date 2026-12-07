@@ -20,6 +20,7 @@ Every error is `{ "statusCode": 409, "error": "Conflict", "message": "…English
 | `TENDER_TOO_LOW` | 400 | cash received is less than the price | `retailTotal`, `received` |
 | `SALE_ALREADY_REFUNDED` | 409 | refunding a sale that was already refunded | |
 | `REFUND_VOUCHERS_IN_USE` | 409 | refunding a sale whose vouchers were already used | |
+| `STAFF_ROLE_IN_USE` | 409 | deleting a staff role that users still have | |
 | `CHARGE_ALREADY_REFUNDED` | 409 | refunding a renewal or add-on that was already refunded | |
 | `REFUND_NOT_LATEST` | 409 | refunding a renewal that a later one or a hand edit of the end date has replaced | |
 | `CHARGE_NOT_REFUNDABLE` | 409 | refunding a charge that has no record of what it changed | |
@@ -50,13 +51,24 @@ New codes may be added; existing ones are not renamed.
 `POST /auth/login` `{ "email", "password" }` →
 ```json
 { "accessToken": "eyJ…", "tokenType": "Bearer", "expiresIn": 43200, "expiresAt": "2026-11-28T06:00:00.000Z",
-  "user": { "id": "…", "role": "TENANT_ADMIN", "tenantId": "…", "resellerId": null, "email": "a@b.c", "locale": "ar" } }
+  "user": { "id": "…", "role": "TENANT_ADMIN", "tenantId": "…", "resellerId": null, "email": "a@b.c", "locale": "ar", "permissions": null } }
 ```
 `expiresIn` is **seconds** from now (OAuth's `expires_in`). There is no refresh token: sign in again when it expires.
 Roles are read from the database on every request, never from the token.
 
 `POST /auth/logout` (any signed-in user) → `{ "revoked": true }`. The token sent stops working at once (401 from then
 on). Other tokens of the same user, such as another browser, keep working. Call it on "Sign out", then drop the token.
+
+## Staff roles (`/staff-roles`)
+
+An administrator (`role: TENANT_ADMIN`) normally can do everything for their provider. For staff who should not, give them a **staff role**: a list of permissions. A staff member with a role can do **only** what it names on top of what every signed-in user can already do (sell, renew, create subscribers, the POS); everything else that is administrator-only answers 403. **Managing users and roles is never part of a role**: only an administrator without a role hands out access, so nobody can give themselves more.
+
+- `GET /auth/me` and the sign-in reply carry `user.permissions`: `null` for an administrator without a role (everything, and the only kind that manages users and roles) and for everyone who is not an administrator, or the list for one with a role. Hide what is not on the list.
+- `GET /staff-roles/permissions` → `[{ key, description }]`, everything a role can hold: `subscribers.adjust`, `subscribers.suspend`, `subscribers.delete`, `subscribers.refund`, `subscribers.import`, `subscribers.setup`, `plans.manage`, `devices.manage`, `resellers.manage`, `wallet.adjust`, `sales.refund`, `vouchers.manage`, `cards.manage`, `payments.review`, `payments.settings`, `sessions.disconnect`, `reports.view`.
+- `GET /staff-roles`, `POST /staff-roles { name, description?, permissions[] }`, `PATCH /staff-roles/:id`, `DELETE /staff-roles/:id` (only for an administrator without a role). A role lists its `users`; one still in use cannot be deleted (409 `STAFF_ROLE_IN_USE`). An unknown permission is 400; duplicates are dropped.
+- Give a role with `POST /users { …, staffRoleId }` or `PATCH /users/:id { staffRoleId }` (`null` takes it away: everything again). Only for an administrator of a provider, only a role of the same provider, and not for yourself. `users` rows carry `staffRoleId`.
+- Roles are read on **every request**: editing a role, or taking it away, applies to the next call, with no need to sign in again.
+- Some actions inside routes that every user reaches need a permission too: changing a subscriber's plan or reseller (`subscribers.adjust`) and bulk disable/enable (`subscribers.suspend`), delete (`subscribers.delete`), change plan, reseller, end date or debt (`subscribers.adjust`).
 
 ## Point of sale
 

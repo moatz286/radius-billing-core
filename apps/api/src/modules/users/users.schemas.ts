@@ -7,11 +7,13 @@ export const createUserSchema = z.object({
   email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
   password,
   locale: z.enum(['ar', 'en']).default('ar'),
+  /** Limits this administrator to what the role allows. Without one they can do everything. */
+  staffRoleId: z.uuid().optional(),
 });
 export type CreateUser = z.infer<typeof createUserSchema>;
 
 export const updateUserSchema = z
-  .object({ isActive: z.boolean(), locale: z.enum(['ar', 'en']) })
+  .object({ isActive: z.boolean(), locale: z.enum(['ar', 'en']), staffRoleId: z.uuid().nullable() })
   .partial()
   .refine((v) => Object.keys(v).length > 0, 'Nothing to update');
 export type UpdateUser = z.infer<typeof updateUserSchema>;

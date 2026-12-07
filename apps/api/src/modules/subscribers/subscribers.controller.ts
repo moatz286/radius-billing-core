@@ -10,6 +10,7 @@ import {
   type Bulk, type BuyAddOn, type CreateSubscriber, type EntryBody, type LedgerQuery, type QuotaBody, type SetExpiry, type UsageBody, type ListSubscribers, type PasswordBody, type Renew, type SummarySubscribers, type TrashAction, type TrashList, type UpdateSubscriber,
 } from './subscribers.schemas.js';
 import { SubscribersService } from './subscribers.service.js';
+import { Staff } from '../../common/staff.decorator.js';
 
 const idSchema = z.uuid();
 
@@ -38,20 +39,20 @@ export class SubscribersController {
   }
 
   /** Deleted subscribers, restorable for 30 days. */
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.delete')
   @Get('trash')
   trash(@CurrentUser() user: AuthUser, @Query({ schema: trashListSchema }) query: TrashList) {
     return this.subscribers.trash(user, query);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.delete')
   @Post('trash/restore')
   restore(@CurrentUser() user: AuthUser, @Body({ schema: trashActionSchema }) body: TrashAction) {
     return this.subscribers.restore(user, body);
   }
 
   /** Deletes for good: the named ones, or with `all` the whole trash. */
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.delete')
   @Post('trash/purge')
   purgeTrash(@CurrentUser() user: AuthUser, @Body({ schema: trashActionSchema }) body: TrashAction) {
     return this.subscribers.purgeTrash(user, body);
@@ -82,7 +83,7 @@ export class SubscribersController {
   }
 
   /** Take back a renewal, an activation or an add-on: the money returns and what it bought is undone. Admin only; one charge, once. */
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.refund')
   @Post(':id/charges/:transactionId/refund')
   refundCharge(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Param('transactionId', { schema: idSchema }) transactionId: string) {
     return this.subscribers.refundCharge(user, id, transactionId);
@@ -121,45 +122,45 @@ export class SubscribersController {
   }
 
   /** An amount the customer owes. */
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.adjust')
   @Post(':id/debt')
   addDebt(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Headers('idempotency-key') key: string | undefined, @Body({ schema: entrySchema }) body: EntryBody) {
     return this.subscribers.addDebt(user, id, body, requireIdempotencyKey(key));
   }
 
   /** Record consumption by hand (add, or set an exact figure). */
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.adjust')
   @Post(':id/usage')
   usage(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Headers('idempotency-key') key: string | undefined, @Body({ schema: usageSchema }) body: UsageBody) {
     return this.subscribers.adjustUsage(user, id, body, requireIdempotencyKey(key));
   }
 
   /** Grant extra data or time for the rest of this period. */
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.adjust')
   @Post(':id/quota')
   quota(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Headers('idempotency-key') key: string | undefined, @Body({ schema: quotaSchema }) body: QuotaBody) {
     return this.subscribers.grantQuota(user, id, body, requireIdempotencyKey(key));
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.adjust')
   @Post(':id/expiry')
   expiry(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Body({ schema: expirySchema }) body: SetExpiry) {
     return this.subscribers.setExpiry(user, id, body);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.suspend')
   @Post(':id/disable')
   disable(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string) {
     return this.subscribers.disable(user, id);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.suspend')
   @Post(':id/enable')
   enable(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string) {
     return this.subscribers.enable(user, id);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.delete')
   @Delete(':id')
   remove(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string) {
     return this.subscribers.remove(user, id);

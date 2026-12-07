@@ -10,6 +10,8 @@ export interface AuthUser {
   role: Role;
   email: string;
   locale: string;
+  /** For an administrator: null means everything; a list means a staff role, and only what it names. Always null for the rest. */
+  permissions: string[] | null;
 }
 
 declare module '@nestjs/authentication' {

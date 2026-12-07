@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { DatabaseService, type User } from '@app/database';
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { tenantScope } from '../../common/tenancy/tenant-scope.js';
@@ -7,7 +7,7 @@ import type { AuthUser } from '../auth/auth-user.js';
 import { CredentialsService } from '../auth/credentials.service.js';
 import type { ChangePassword, CreateUser, ListUsers, UpdateUser } from './users.schemas.js';
 
-const present = (u: User) => ({ id: u.id, email: u.email, role: u.role, tenantId: u.tenantId, resellerId: u.resellerId, locale: u.locale, isActive: u.isActive, lastLoginAt: u.lastLoginAt });
+const present = (u: User) => ({ id: u.id, email: u.email, role: u.role, tenantId: u.tenantId, resellerId: u.resellerId, locale: u.locale, isActive: u.isActive, lastLoginAt: u.lastLoginAt, staffRoleId: u.staffRoleId });
 
 @Injectable()
 export class UsersService {
@@ -20,11 +20,12 @@ export class UsersService {
   /** Adds an administrator to the caller's tenant. Reseller staff are created with their reseller. */
   async create(user: AuthUser, input: CreateUser) {
     const tenantId = tenantScope(user, input.tenantId);
+    if (input.staffRoleId) await this.roleOf(tenantId, input.staffRoleId);
     const passwordHash = await this.credentials.hash(input.password);
     try {
       return await this.db.$transaction(async (tx) => {
-        const u = await tx.user.create({ data: { role: 'TENANT_ADMIN', tenantId, email: input.email, passwordHash, locale: input.locale } });
-        await this.audit.record({ tenantId, actor: user.id, action: 'user.create', entity: 'User', entityId: u.id, meta: { email: u.email } }, tx);
+        const u = await tx.user.create({ data: { role: 'TENANT_ADMIN', tenantId, email: input.email, passwordHash, locale: input.locale, staffRoleId: input.staffRoleId ?? null } });
+        await this.audit.record({ tenantId, actor: user.id, action: 'user.create', entity: 'User', entityId: u.id, meta: { email: u.email, staffRoleId: input.staffRoleId ?? null } }, tx);
         return present(u);
       });
     } catch (e) {
@@ -42,9 +43,15 @@ export class UsersService {
     const target = await this.findInTenant(user, id);
     // Nobody locks themselves out by accident: the last way in must stay open.
     if (changes.isActive === false && target.id === user.id) throw new ForbiddenException('You cannot deactivate your own account');
+    if (changes.staffRoleId !== undefined) {
+      // A role limits an administrator; it means nothing for a reseller's staff or the platform's own accounts, and nobody narrows their own access.
+      if (target.role !== 'TENANT_ADMIN') throw new BadRequestException('Only an administrator of a provider can have a role');
+      if (target.id === user.id) throw new ForbiddenException('You cannot change your own role');
+      if (changes.staffRoleId) await this.roleOf(target.tenantId!, changes.staffRoleId);
+    }
     return this.db.$transaction(async (tx) => {
       const u = await tx.user.update({ where: { id }, data: changes });
-      await this.audit.record({ tenantId: target.tenantId, actor: user.id, action: 'user.update', entity: 'User', entityId: id, meta: { changed: Object.keys(changes) } }, tx);
+      await this.audit.record({ tenantId: target.tenantId, actor: user.id, action: 'user.update', entity: 'User', entityId: id, meta: { changed: Object.keys(changes), ...(changes.staffRoleId !== undefined && { staffRoleId: changes.staffRoleId, was: target.staffRoleId }) } }, tx);
       return present(u);
     });
   }
@@ -68,6 +75,12 @@ export class UsersService {
       await tx.user.update({ where: { id: user.id }, data: { passwordHash } });
       await this.audit.record({ tenantId: user.tenantId, actor: user.id, action: 'user.change-password', entity: 'User', entityId: user.id }, tx);
     });
+  }
+
+  /** A role of this provider; another provider's is not found. */
+  private async roleOf(tenantId: string, staffRoleId: string) {
+    const role = await this.db.staffRole.findFirst({ where: { id: staffRoleId, tenantId }, select: { id: true } });
+    if (!role) throw new NotFoundException('Role not found');
   }
 
   private async findInTenant(user: AuthUser, id: string): Promise<User> {

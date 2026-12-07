@@ -1,13 +1,12 @@
 import { Body, Controller, Get, Injectable, Patch, Query } from '@nestjs/common';
 import { CurrentUser } from '@nestjs/authentication';
-import { Can } from '@nestjs/authorization';
 import { z } from 'zod';
 import { DatabaseService } from '@app/database';
 import { previewSubscriberPolicy, readSubscriberPolicy } from '@app/radius';
-import { AccessPolicy } from '../../common/access.policy.js';
 import { tenantScope } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
+import { Staff } from '../../common/staff.decorator.js';
 
 const tenantQuery = z.object({ tenantId: z.uuid().optional() });
 
@@ -64,19 +63,19 @@ export class SubscriberSettingsService {
 export class SubscriberSettingsController {
   constructor(private readonly settings: SubscriberSettingsService) {}
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.setup')
   @Get()
   get(@CurrentUser() user: AuthUser, @Query({ schema: tenantQuery }) q: z.infer<typeof tenantQuery>) {
     return this.settings.get(user, q.tenantId);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.setup')
   @Get('preview')
   preview(@CurrentUser() user: AuthUser, @Query({ schema: tenantQuery }) q: z.infer<typeof tenantQuery>) {
     return this.settings.preview(user, q.tenantId);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('subscribers.setup')
   @Patch()
   patch(@CurrentUser() user: AuthUser, @Body({ schema: patchSubscriberSettingsSchema }) body: PatchSubscriberSettings) {
     return this.settings.patch(user, body);

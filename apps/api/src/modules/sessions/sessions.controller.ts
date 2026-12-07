@@ -5,6 +5,7 @@ import { AccessPolicy } from '../../common/access.policy.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { z } from 'zod';
 import { SessionsService, listCommandsSchema, listSessionsSchema, type ListCommands, type ListSessions } from './sessions.service.js';
+import { Staff } from '../../common/staff.decorator.js';
 
 @Controller('sessions')
 export class SessionsController {
@@ -16,13 +17,13 @@ export class SessionsController {
     return this.sessions.list(user, query);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('sessions.disconnect')
   @Get('commands')
   commands(@CurrentUser() user: AuthUser, @Query({ schema: listCommandsSchema }) query: ListCommands) {
     return this.sessions.commands(user, query);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Staff('sessions.disconnect')
   @Post(':id/disconnect')
   disconnect(@CurrentUser() user: AuthUser, @Param('id', { schema: z.string().regex(/^\d{1,18}$/) }) id: string) {
     return this.sessions.disconnect(user, id);
