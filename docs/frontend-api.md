@@ -229,3 +229,20 @@ A **design** says how voucher cards look when printed. It is data, and the serve
 `layout` is `A4` (a sheet of cards, `config.columns` across) or `T58` / `T80` (a thermal roll, one card a row, the width of the roll). With no `designId` the provider's default design is used (setting `isDefault` clears the previous one), else a plain design on the batch's own layout.
 
 `config` (every field optional, these are the defaults): `columns: 3`, `cardWidthMm: 62`, `cardHeightMm: 38`, `gapMm: 3`, `backgroundColor: "#ffffff"`, `textColor: "#111111"`, `accentColor: "#0b5ed7"`, `title: ""` (the provider's name), `footer: ""`, `logoUrl` (an `https` address), `fields: ["planName","price","validity"]` (any of `planName`, `price`, `validity`, `data`, `speed`, `uptime`, in the order printed), `codeLabel: "Code"`, `currency: ""`, `codeFontPt: 16`, `border: true`, `radiusMm: 2`. Colours are `#rrggbb`. Open the page in a tab or an iframe and call `print()`. The page carries a CSP that allows no script and only `https` images.
+
+## Sales outlets (`/outlets`)
+
+An **outlet** is a shop or point that cards are handed to for selling. It belongs to the provider (`resellerId: null`) or to one distributor. A reseller manages and sees only their own outlets; an admin sees all of the provider's and may name `resellerId` when creating one.
+
+| Endpoint | |
+|---|---|
+| `POST /outlets` `{ name, phone?, address?, notes?, resellerId? }` | 409 if the name is taken |
+| `GET /outlets?q=&active=&resellerId=` | each with `stats` |
+| `GET /outlets/:id` | the same, with `batches`: each batch handed to it, with `planCode`, `quantity`, `used`, `unused` |
+| `PATCH /outlets/:id` `{ name?, phone?, address?, notes?, isActive? }` | |
+| `DELETE /outlets/:id` | the batches stay, with no outlet: `{ deleted, releasedBatches }` |
+| `PATCH /batches/:id/outlet` `{ outletId }` | hand an existing batch to an outlet, or take it back with `null` |
+
+A sale (`POST /pos/sales`) and an admin's `POST /voucher-batches` take `outletId`. The outlet must be active and have the same owner as the sale: a reseller names one of their own, an admin one of the provider's own (404 otherwise). The same `Idempotency-Key` with another `outletId` is `IDEMPOTENCY_KEY_REUSED`.
+
+`stats`: `batches`; `cards` handed over (refunded ones left out); `unused` (not yet logged in); `used` (logged in at least once: active, expired or depleted); `handedValue` and `usedValue`, the cards at their plans' retail prices.

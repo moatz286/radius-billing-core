@@ -80,6 +80,7 @@ export class WalletService {
     if (direct && !plan.isActive) throw new NotFoundException('Plan not found');
     const retailTotal = plan.price.mul(input.quantity);
     const tender = this.tenderFor(input, retailTotal);
+    if (input.outletId && !(await this.db.outlet.findFirst({ where: { id: input.outletId, tenantId: plan.tenantId, isActive: true, resellerId }, select: { id: true } }))) throw new NotFoundException('Outlet not found');
 
     try {
       return await this.db.$transaction(async (tx) => {
@@ -101,7 +102,7 @@ export class WalletService {
         }
 
         const batch = await tx.voucherBatch.create({
-          data: { tenantId: plan.tenantId, resellerId, planId: plan.id, quantity: input.quantity, layout: input.layout, status: 'GENERATING', createdBy: user.id },
+          data: { tenantId: plan.tenantId, resellerId, planId: plan.id, quantity: input.quantity, layout: input.layout, outletId: input.outletId ?? null, status: 'GENERATING', createdBy: user.id },
         });
         const codes = await createVoucherBatch(tx, {
           tenantId: plan.tenantId,
@@ -130,6 +131,7 @@ export class WalletService {
               planId: plan.id,
               planCode: plan.code,
               quantity: input.quantity,
+              outletId: input.outletId ?? null,
               unitPrice: plan.price.toFixed(2),
               discountPct: discountPct.toFixed(2),
               retailTotal: retailTotal.toFixed(2),
@@ -189,9 +191,9 @@ export class WalletService {
   private async replaySale(idempotencyKey: string, input: Sale) {
     const prior = await this.db.transaction.findUnique({ where: { idempotencyKey } });
     if (!prior) return null;
-    const meta = prior.meta as { planId?: string; quantity?: number; tender?: { method: string; received: string } } | null;
+    const meta = prior.meta as { planId?: string; quantity?: number; outletId?: string | null; tender?: { method: string; received: string } } | null;
     const sameTender = (meta?.tender?.method ?? null) === (input.tender?.method ?? null) && (meta?.tender ? new Decimal(meta.tender.received).equals(input.tender?.received ?? -1) : !input.tender);
-    if (meta?.planId !== input.planId || meta?.quantity !== input.quantity || !sameTender) {
+    if (meta?.planId !== input.planId || meta?.quantity !== input.quantity || (meta?.outletId ?? null) !== (input.outletId ?? null) || !sameTender) {
       throw conflict(ErrorCode.IDEMPOTENCY_KEY_REUSED, 'This Idempotency-Key was already used for a different sale');
     }
     const batch = prior.batchId ? await this.db.voucherBatch.findUnique({ where: { id: prior.batchId } }) : null;

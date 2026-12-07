@@ -195,9 +195,12 @@ model VoucherBatch {
   quantity   Int
   status     BatchStatus @default(PENDING)
   layout     String      @default("A4") // A4 | T58 | T80
+  outletId   String?     @db.Uuid // the sales outlet the cards were handed to
   pdfKey     String?
   createdBy  String      @db.Uuid
   createdAt  DateTime    @default(now())
+
+  @@index([outletId])
 }
 
 model Voucher {
@@ -698,4 +701,20 @@ model CardDesign {
   updatedAt DateTime @updatedAt
 
   @@unique([tenantId, name])
+}
+
+/// A shop or point that cards are handed to for selling. Belongs to the provider, or to one distributor (resellerId).
+model Outlet {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @db.Uuid
+  resellerId String?  @db.Uuid
+  name       String
+  phone      String?
+  address    String?
+  notes      String?
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+
+  @@unique([tenantId, name])
+  @@index([resellerId])
 }

@@ -58,11 +58,14 @@ export class VouchersService {
       if (!reseller) throw new NotFoundException('Reseller not found');
     }
 
+    if (input.outletId && !(await this.db.outlet.findFirst({ where: { id: input.outletId, tenantId, isActive: true, resellerId: input.resellerId ?? null }, select: { id: true } }))) throw new NotFoundException('Outlet not found');
+
     return this.db.$transaction(async (tx) => {
       const batch = await tx.voucherBatch.create({
         data: {
           tenantId,
           resellerId: input.resellerId ?? null,
+          outletId: input.outletId ?? null,
           planId: plan.id,
           quantity: input.quantity,
           layout: input.layout,
@@ -85,7 +88,7 @@ export class VouchersService {
         { tenantId, actor: user.id, action: 'voucher-batch.create', entity: 'VoucherBatch', entityId: batch.id, meta: { quantity: input.quantity, planId: plan.id } },
         tx,
       );
-      return { id: ready.id, planId: ready.planId, resellerId: ready.resellerId, quantity: ready.quantity, layout: ready.layout, status: ready.status, codes };
+      return { id: ready.id, planId: ready.planId, resellerId: ready.resellerId, quantity: ready.quantity, outletId: ready.outletId, layout: ready.layout, status: ready.status, codes };
     });
   }
 
