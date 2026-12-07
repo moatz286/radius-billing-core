@@ -6,8 +6,8 @@ import { AccessPolicy } from '../../common/access.policy.js';
 import { requireIdempotencyKey } from '../../common/idempotency.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import {
-  bulkSchema, createSubscriberSchema, expirySchema, listSubscribersSchema, passwordBodySchema, renewSchema, summarySubscribersSchema, updateSubscriberSchema,
-  type Bulk, type CreateSubscriber, type SetExpiry, type ListSubscribers, type PasswordBody, type Renew, type SummarySubscribers, type UpdateSubscriber,
+  bulkSchema, createSubscriberSchema, entrySchema, expirySchema, ledgerSchema, listSubscribersSchema, passwordBodySchema, renewSchema, summarySubscribersSchema, updateSubscriberSchema,
+  type Bulk, type CreateSubscriber, type EntryBody, type LedgerQuery, type SetExpiry, type ListSubscribers, type PasswordBody, type Renew, type SummarySubscribers, type UpdateSubscriber,
 } from './subscribers.schemas.js';
 import { SubscribersService } from './subscribers.service.js';
 
@@ -61,6 +61,19 @@ export class SubscribersController {
     return this.subscribers.renew(user, id, body, requireIdempotencyKey(key));
   }
 
+  /** The customer paid in. */
+  @Can(AccessPolicy, 'seller')
+  @Post(':id/balance')
+  addBalance(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Headers('idempotency-key') key: string | undefined, @Body({ schema: entrySchema }) body: EntryBody) {
+    return this.subscribers.addBalance(user, id, body, requireIdempotencyKey(key));
+  }
+
+  @Can(AccessPolicy, 'seller')
+  @Get(':id/ledger')
+  ledger(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Query({ schema: ledgerSchema }) query: LedgerQuery) {
+    return this.subscribers.ledger(user, id, query);
+  }
+
   @Can(AccessPolicy, 'seller')
   @Post(':id/password')
   password(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Body({ schema: passwordBodySchema }) body: PasswordBody) {
@@ -71,6 +84,13 @@ export class SubscribersController {
   @Post(':id/disconnect')
   disconnect(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string) {
     return this.subscribers.disconnect(user, id);
+  }
+
+  /** An amount the customer owes. */
+  @Can(AccessPolicy, 'tenantAdmin')
+  @Post(':id/debt')
+  addDebt(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Headers('idempotency-key') key: string | undefined, @Body({ schema: entrySchema }) body: EntryBody) {
+    return this.subscribers.addDebt(user, id, body, requireIdempotencyKey(key));
   }
 
   @Can(AccessPolicy, 'tenantAdmin')

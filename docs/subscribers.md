@@ -26,11 +26,14 @@ admin (the whole tenant; direct sales). Locking, deleting and changing a plan wi
 | | |
 |---|---|
 | `POST /subscribers` | add a customer (and charge the first period) |
-| `GET /subscribers` | list: `status`, `service`, `planId`, `resellerId`, `q` (username, name or phone), `online=true\|false`, `expiringInDays`, `limit`, `cursor` |
-| `GET /subscribers/summary` | `{ total, pending, active, expired, disabled, online, expiringIn3Days }` |
+| `GET /subscribers` | list: `status`, `service`, `planId`, `resellerId`, `q` (username, name or phone), `online=true\|false`, `debtors=true\|false`, `expiringInDays`, `limit`, `cursor` |
+| `GET /subscribers/summary` | `{ total, pending, active, expired, disabled, online, expiringIn3Days, debtors, totalDebt, totalCredit }` (money as strings; `totalDebt` is a positive figure) |
 | `GET /subscribers/:id` | one subscriber with `recentSessions` (10) and `renewals` (10) |
 | `PATCH /subscribers/:id` | `fullName`, `phone`, `address`, `notes`, `staticIp`, `boundMac` (null clears), `planId` (admin; free; sessions are ended so the new limits apply), `resellerId` (admin; a reseller, or `null` for the provider) |
 | `POST /subscribers/:id/expiry` | admin: `{ "expiresAt": "2026-12-31T00:00:00Z" }` sets the end of the paid period by hand, free. Past: expires now. Future: open until then (a never-paid account is opened). 409 `SUBSCRIBER_DISABLED` if disabled |
+| `POST /subscribers/:id/balance` | `{ "amount": "500", "note"? }` + `Idempotency-Key`: the customer paid in (a reseller for their own customers) |
+| `POST /subscribers/:id/debt` | admin, same body: an amount the customer owes |
+| `GET /subscribers/:id/ledger` | the subscriber's own ledger, newest first: `{ balance, items, nextCursor }` |
 | `POST /subscribers/bulk` | one action over many subscribers, see below |
 | `POST /subscribers/:id/renew` | buy more time |
 | `POST /subscribers/:id/password` | `{ "password"? }` → a new one, shown only in this response |
@@ -68,6 +71,20 @@ admin (the whole tenant; direct sales). Locking, deleting and changing a plan wi
 - The ledger row is `SUBSCRIPTION` (`GET /transactions?type=SUBSCRIPTION`), linked to the subscriber and the cashier's open shift, so shifts count it.
   There is no refund for a renewal yet.
 
+## Balance and debt
+
+Every subscriber has a `balance` (a money string): **positive is credit** the customer paid in, **negative is debt** they owe.
+`debtSince` is when it last went below zero (`null` while it is zero or more), for "stop debtors after N days" policies.
+
+- `POST /subscribers/:id/balance` raises it; paying in more than the debt clears the debt first, and the rest is credit.
+- `POST /subscribers/:id/debt` lowers it (admin).
+- `POST /subscribers/:id/renew` with `"payWith": "BALANCE"` takes the retail price from the balance instead of cash (not together with `tender`).
+  If the balance is short: 402 `SUBSCRIBER_BALANCE_INSUFFICIENT` with `available` and `retailTotal`, and nothing is charged anywhere. Add `"allowDebt": true` to renew on credit:
+  the balance goes negative by the shortfall. A reseller's wallet is charged the same either way (their cost), the balance is only between the reseller and the customer.
+- Every change is a ledger row (`TOPUP`, `DEBT`, `RENEWAL` with `transactionId`), written in the same transaction as the balance, and rows are never edited or deleted.
+  A retried request with the same `Idempotency-Key` returns the first result with `"replayed": true`; the same key with another amount is 409 `IDEMPOTENCY_KEY_REUSED`.
+- Money paid in as a top-up is **not yet counted in cashier shift totals**, and subscription sales are not yet in `/reports` revenue.
+
 ## Bulk actions: `POST /subscribers/bulk`
 
 ```json
@@ -79,12 +96,14 @@ match, else 400): exactly one of them. Super admins add `tenantId`.
 
 | `action` | extra fields | who |
 |---|---|---|
-| `renew` | `periods` (default 1), `planId` | seller; needs `Idempotency-Key` |
+| `renew` | `periods` (default 1), `planId`, `payWith`, `allowDebt` | seller; needs `Idempotency-Key` |
 | `disconnect` | | seller |
 | `disable`, `enable`, `delete` | | admin |
 | `changePlan` | `planId` | admin |
 | `assignReseller` | `resellerId` (`null` = the provider) | admin |
 | `setExpiry` | `expiresAt` | admin |
+| `addBalance` | `amount`, `note` | seller; needs `Idempotency-Key` |
+| `addDebt` | `amount`, `note` | admin; needs `Idempotency-Key` |
 
 A reseller using an admin action gets 403 for the whole request. Otherwise every subscriber is its own transaction, so one failure never undoes or blocks the others:
 ```json

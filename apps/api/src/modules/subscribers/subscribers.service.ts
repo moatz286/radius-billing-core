@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
-import { DatabaseService, Prisma, type Plan, type Subscriber } from '@app/database';
+import { DatabaseService, Prisma, type Plan, type Subscriber, type SubscriberEntryKind } from '@app/database';
 import { blockVouchers, deprovisionVouchers, enqueueDisconnects, provisionSubscriber, resetUsage, setExpiration, setMac, setStaticIp, setSubscriberGroup, setSubscriberPassword, unblockVouchers } from '@app/radius';
 import { CodedHttpException, ErrorCode, conflict } from '../../common/api-error.js';
 import { isUniqueViolation } from '../../common/db-errors.js';
@@ -11,7 +11,7 @@ import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { PlansService } from '../plans/plans.service.js';
 import { InsufficientFundsException } from '../wallet/wallet.service.js';
-import { BULK_MAX, type Bulk, type CreateSubscriber, type ListSubscribers, type PasswordBody, type Renew, type SetExpiry, type SummarySubscribers, type UpdateSubscriber } from './subscribers.schemas.js';
+import { BULK_MAX, type Bulk, type CreateSubscriber, type EntryBody, type LedgerQuery, type ListSubscribers, type PasswordBody, type Renew, type SetExpiry, type SummarySubscribers, type UpdateSubscriber } from './subscribers.schemas.js';
 
 const DAY_MS = 86_400_000;
 const ONLINE_WINDOW = "interval '2 hours'";
@@ -51,11 +51,18 @@ export function presentSubscriber(s: Subscriber, names?: Names, now = new Date()
     boundMac: s.boundMac,
     activatedAt: s.activatedAt,
     expiresAt: s.expiresAt,
+    /** Credit when positive, debt when negative. */
+    balance: s.balance.toFixed(2),
+    debtSince: s.debtSince,
     /** Whole days until the paid period ends (0 on the last day, negative once past); null before the first activation. */
     daysLeft: s.expiresAt ? Math.ceil((s.expiresAt.getTime() - now.getTime()) / DAY_MS) : null,
     createdAt: s.createdAt,
     ...(live && { online: live.online, usage: { seconds: live.seconds, bytes: Number(live.octets), lastSessionAt: live.lastSessionAt } }),
   };
+}
+
+export function presentEntry(e: { id: string; kind: SubscriberEntryKind; amount: Decimal; balanceAfter: Decimal; note: string | null; transactionId: string | null; createdBy: string | null; createdAt: Date }) {
+  return { id: e.id, kind: e.kind, amount: e.amount.toFixed(2), balanceAfter: e.balanceAfter.toFixed(2), note: e.note, transactionId: e.transactionId, createdBy: e.createdBy, createdAt: e.createdAt };
 }
 
 type Charge = { transactionId: string; total: string; retailTotal: string; tender: { method: 'CASH'; received: string; change: string } | null; balance: string | null; shiftId: string | null };
@@ -139,7 +146,7 @@ export class SubscribersService {
         const [fresh] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Subscriber" WHERE id = ${sub.id}::uuid FOR UPDATE`;
         const current = await tx.subscriber.findUniqueOrThrow({ where: { id: fresh.id } });
         if (current.status === 'DISABLED') throw conflict(ErrorCode.SUBSCRIBER_DISABLED, 'This subscriber is disabled; enable it first');
-        const done = await this.applyPeriod(tx, user, current, plan, input.periods, input.tender, idempotencyKey);
+        const done = await this.applyPeriod(tx, user, current, plan, input.periods, input.tender, idempotencyKey, input.payWith ? { allowDebt: input.allowDebt } : undefined);
         return { subscriber: await this.present(done.subscriber, tx), previousExpiresAt: done.previousExpiresAt, ...done.charge };
       });
     } catch (e) {
@@ -152,7 +159,7 @@ export class SubscribersService {
   }
 
   /** Charge, extend, and open the login. Runs inside the caller's transaction. */
-  private async applyPeriod(tx: Prisma.TransactionClient, user: AuthUser, sub: Subscriber, plan: Plan, periods: number, tenderIn: Renew['tender'], idempotencyKey: string) {
+  private async applyPeriod(tx: Prisma.TransactionClient, user: AuthUser, sub: Subscriber, plan: Plan, periods: number, tenderIn: Renew['tender'], idempotencyKey: string, fromBalance?: { allowDebt: boolean }) {
     const now = new Date();
     const previousExpiresAt = sub.expiresAt;
     const base = sub.expiresAt && sub.expiresAt > now ? sub.expiresAt : now;
@@ -170,6 +177,15 @@ export class SubscribersService {
       [{ balance }] = await tx.$queryRaw<{ balance: Decimal }[]>`UPDATE "Reseller" SET balance = balance - ${total} WHERE id = ${resellerId}::uuid RETURNING balance`;
     }
     const tender = tenderFor(tenderIn, retailTotal);
+    // Paying from the customer's own balance: taken first, so it is refused before anything else is written.
+    let paid: { balanceAfter: Decimal } | null = null;
+    if (fromBalance) {
+      const posted = await this.post(tx, sub, retailTotal.negated());
+      if (posted.lt(0) && !fromBalance.allowDebt) {
+        throw new CodedHttpException(HttpStatus.PAYMENT_REQUIRED, ErrorCode.SUBSCRIBER_BALANCE_INSUFFICIENT, 'The balance does not cover this renewal', { available: Decimal.max(posted.plus(retailTotal), 0).toFixed(2), retailTotal: retailTotal.toFixed(2) });
+      }
+      paid = { balanceAfter: posted };
+    }
     const [openShift] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Shift" WHERE "userId" = ${user.id}::uuid AND "closedAt" IS NULL FOR SHARE`;
     const usageBefore = await resetUsage(tx, sub.username);
     const samePlan = plan.id === sub.planId;
@@ -192,9 +208,13 @@ export class SubscribersService {
           previousExpiresAt: previousExpiresAt?.toISOString() ?? null, expiresAt: expiresAt.toISOString(),
           usageBefore: { seconds: usageBefore.closedSeconds, bytes: Number(usageBefore.closedOctets) },
           ...(tender && { tender }),
+          ...(paid && { payment: { method: 'BALANCE', balanceAfter: paid.balanceAfter.toFixed(2) } }),
         },
       },
     });
+    if (paid) {
+      await tx.subscriberEntry.create({ data: { tenantId: sub.tenantId, subscriberId: sub.id, kind: 'RENEWAL', amount: retailTotal.negated(), balanceAfter: paid.balanceAfter, transactionId: row.id, idempotencyKey: `entry:${idempotencyKey}`, createdBy: user.id } });
+    }
     const subscriber = await tx.subscriber.update({ where: { id: sub.id }, data: { status: 'ACTIVE', expiresAt, planId: plan.id, activatedAt: sub.activatedAt ?? now } });
     await setExpiration(tx, [sub.username], expiresAt);
     await unblockVouchers(tx, [sub.username]);
@@ -267,6 +287,7 @@ export class SubscribersService {
         { phone: { contains: q.q } },
       ];
     }
+    if (q.debtors !== undefined) where.balance = q.debtors ? { lt: 0 } : { gte: 0 };
     if (q.expiringInDays) {
       where.status = 'ACTIVE';
       where.expiresAt = { gt: new Date(), lte: new Date(Date.now() + q.expiringInDays * DAY_MS) };
@@ -295,14 +316,16 @@ export class SubscribersService {
   /** Counts for the header of the subscribers screen. */
   async summary(user: AuthUser, q: SummarySubscribers) {
     const where = this.visible(user, q.tenantId);
-    const [byStatus, expiringSoon, onlineNames] = await Promise.all([
+    const [byStatus, expiringSoon, onlineNames, owed, credit] = await Promise.all([
       this.db.subscriber.groupBy({ by: ['status'], where, _count: { _all: true } }),
       this.db.subscriber.count({ where: { ...where, status: 'ACTIVE', expiresAt: { gt: new Date(), lte: new Date(Date.now() + 3 * DAY_MS) } } }),
       this.onlineUsernames(where),
+      this.db.subscriber.aggregate({ where: { ...where, balance: { lt: 0 } }, _sum: { balance: true }, _count: { _all: true } }),
+      this.db.subscriber.aggregate({ where: { ...where, balance: { gt: 0 } }, _sum: { balance: true } }),
     ]);
     const count = (s: string) => byStatus.find((b) => b.status === s)?._count._all ?? 0;
     const counts = { pending: count('PENDING'), active: count('ACTIVE'), expired: count('EXPIRED'), disabled: count('DISABLED') };
-    return { total: counts.pending + counts.active + counts.expired + counts.disabled, ...counts, online: onlineNames.length, expiringIn3Days: expiringSoon };
+    return { total: counts.pending + counts.active + counts.expired + counts.disabled, ...counts, online: onlineNames.length, expiringIn3Days: expiringSoon, debtors: owed._count._all, totalDebt: (owed._sum.balance ?? new Decimal(0)).negated().toFixed(2), totalCredit: (credit._sum.balance ?? new Decimal(0)).toFixed(2) };
   }
 
   async get(user: AuthUser, id: string) {
@@ -443,6 +466,74 @@ export class SubscribersService {
     return this.present(updated, this.db);
   }
 
+  // ---- balance and debt ----------------------------------------------------------------------------------------
+
+  /** The customer paid in: the balance goes up (and clears debt first). */
+  addBalance(user: AuthUser, id: string, input: EntryBody, key: string) {
+    return this.entry(user, id, 'TOPUP', input, key);
+  }
+
+  /** An amount the customer owes is recorded (a renewal on credit, a fee): the balance goes down. Admin only. */
+  addDebt(user: AuthUser, id: string, input: EntryBody, key: string) {
+    return this.entry(user, id, 'DEBT', input, key);
+  }
+
+  private async entry(user: AuthUser, id: string, kind: Extract<SubscriberEntryKind, 'TOPUP' | 'DEBT'>, input: EntryBody, key: string) {
+    if (kind === 'DEBT' && user.role === 'RESELLER') throw new ForbiddenException('Only an admin records a debt');
+    const sub = await this.find(user, id);
+    const amount = new Decimal(input.amount).mul(kind === 'DEBT' ? -1 : 1);
+    const idempotencyKey = `entry:${kind.toLowerCase()}:${sub.id}:${key}`;
+    const replay = await this.replayEntry(sub, idempotencyKey, kind, amount);
+    if (replay) return replay;
+    try {
+      return await this.db.$transaction(async (tx) => {
+        const balanceAfter = await this.post(tx, sub, amount);
+        const row = await tx.subscriberEntry.create({ data: { tenantId: sub.tenantId, subscriberId: sub.id, kind, amount, balanceAfter, note: input.note ?? null, idempotencyKey, createdBy: user.id } });
+        await this.audit.record({ tenantId: sub.tenantId, actor: user.id, action: kind === 'TOPUP' ? 'subscriber.add-balance' : 'subscriber.add-debt', entity: 'Subscriber', entityId: sub.id, meta: { amount: amount.toFixed(2), balanceAfter: balanceAfter.toFixed(2) } }, tx);
+        return { entry: presentEntry(row), subscriber: await this.present(await tx.subscriber.findUniqueOrThrow({ where: { id: sub.id } }), tx) };
+      });
+    } catch (e) {
+      if (isUniqueViolation(e)) {
+        const replayed = await this.replayEntry(sub, idempotencyKey, kind, amount);
+        if (replayed) return replayed;
+      }
+      throw e;
+    }
+  }
+
+  private async replayEntry(sub: Subscriber, idempotencyKey: string, kind: SubscriberEntryKind, amount: Decimal) {
+    const prior = await this.db.subscriberEntry.findUnique({ where: { idempotencyKey } });
+    if (!prior) return null;
+    if (prior.kind !== kind || !prior.amount.equals(amount)) throw conflict(ErrorCode.IDEMPOTENCY_KEY_REUSED, 'This Idempotency-Key was already used for a different amount');
+    return { entry: presentEntry(prior), subscriber: await this.present(await this.db.subscriber.findUniqueOrThrow({ where: { id: sub.id } }), this.db), replayed: true };
+  }
+
+  /**
+   * Moves the balance by a signed amount in one atomic statement (so two requests at once cannot lose one), and keeps `debtSince`:
+   * set when the balance first drops below zero, cleared when it is back to zero or more. Returns the new balance.
+   */
+  private async post(tx: Prisma.TransactionClient, sub: Subscriber, amount: Decimal): Promise<Decimal> {
+    const [{ balance }] = await tx.$queryRaw<{ balance: Decimal }[]>`
+      UPDATE "Subscriber"
+      SET balance = balance + ${amount},
+          "debtSince" = CASE WHEN balance + ${amount} < 0 THEN COALESCE("debtSince", now()) ELSE NULL END
+      WHERE id = ${sub.id}::uuid RETURNING balance`;
+    return new Decimal(balance);
+  }
+
+  /** The subscriber's own ledger, newest first. */
+  async ledger(user: AuthUser, id: string, q: LedgerQuery) {
+    const sub = await this.find(user, id);
+    const rows = await this.db.subscriberEntry.findMany({
+      where: { subscriberId: sub.id },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: q.limit + 1,
+      ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}),
+    });
+    const page = pageOf(rows, q.limit);
+    return { balance: sub.balance.toFixed(2), items: page.items.map(presentEntry), nextCursor: page.nextCursor };
+  }
+
   // ---- bulk ----------------------------------------------------------------------------------------------------
 
   /**
@@ -451,9 +542,9 @@ export class SubscribersService {
    * the same Idempotency-Key for every subscriber, which is already unique per subscriber, so a retry never charges twice.
    */
   async bulk(user: AuthUser, input: Bulk, key: string | undefined) {
-    const adminOnly = input.action !== 'renew' && input.action !== 'disconnect';
+    const adminOnly = !['renew', 'disconnect', 'addBalance'].includes(input.action);
     if (adminOnly && user.role === 'RESELLER') throw new ForbiddenException('Only an admin does this to many subscribers');
-    const idempotencyKey = input.action === 'renew' ? requireKey(key) : '';
+    const idempotencyKey = ['renew', 'addBalance', 'addDebt'].includes(input.action) ? requireKey(key) : '';
     let ids = input.ids;
     if (!ids) {
       const where = await this.filtersFor(user, { ...input.filter!, tenantId: input.tenantId });
@@ -466,7 +557,9 @@ export class SubscribersService {
 
     const one = async (id: string): Promise<unknown> => {
       switch (input.action) {
-        case 'renew': return this.renew(user, id, { periods: input.periods ?? 1, planId: input.planId }, idempotencyKey);
+        case 'renew': return this.renew(user, id, { periods: input.periods ?? 1, planId: input.planId, payWith: input.payWith, allowDebt: input.allowDebt ?? false }, idempotencyKey);
+        case 'addBalance': return this.addBalance(user, id, { amount: input.amount!, note: input.note }, idempotencyKey);
+        case 'addDebt': return this.addDebt(user, id, { amount: input.amount!, note: input.note }, idempotencyKey);
         case 'disconnect': return this.disconnect(user, id);
         case 'disable': return this.disable(user, id);
         case 'enable': return this.enable(user, id);

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { moneySchema } from '../../common/money.js';
 import { pageSchema } from '../../common/pagination.js';
 
 /** Lowercase on purpose: the router sends the name as typed and the database compares exactly, so "Ali" and "ali" would be two logins. */
@@ -44,13 +45,25 @@ export const updateSubscriberSchema = z
   .refine((v) => Object.keys(v).length > 0, 'Nothing to update');
 export type UpdateSubscriber = z.infer<typeof updateSubscriberSchema>;
 
+/** A positive amount: what the customer paid in, or what they owe. */
+const amountSchema = moneySchema.refine((v) => Number(v) > 0, 'The amount must be more than zero');
+export const entrySchema = z.object({ amount: amountSchema, note: text(200).optional() });
+export type EntryBody = z.infer<typeof entrySchema>;
+
+export const ledgerSchema = pageSchema;
+export type LedgerQuery = z.infer<typeof ledgerSchema>;
+
 export const renewSchema = z.object({
   /** How many periods (plan validity) to buy. */
   periods: z.number().int().min(1).max(36).default(1),
   /** Renew onto another plan; defaults to the current one. */
   planId: z.uuid().optional(),
   tender: z.object({ method: z.literal('CASH'), received: z.union([z.number(), z.string()]).transform(String).pipe(z.string().regex(/^\d{1,12}(\.\d{1,2})?$/)) }).optional(),
-});
+  /** Pay from the subscriber's own balance instead of taking cash. */
+  payWith: z.literal('BALANCE').optional(),
+  /** With payWith BALANCE: let the balance go below zero (the rest is recorded as debt). */
+  allowDebt: z.boolean().default(false),
+}).refine((v) => !(v.payWith && v.tender), { path: ['tender'], message: 'Cash and the balance cannot both pay' });
 export type Renew = z.infer<typeof renewSchema>;
 
 export const passwordBodySchema = z.object({ password: passwordSchema.optional() });
@@ -67,6 +80,8 @@ export const listSubscribersSchema = pageSchema.extend({
   q: z.string().trim().min(1).max(60).optional(),
   /** Online now (true) or not (false). */
   online: bool.optional(),
+  /** Owing money (true) or not (false). */
+  debtors: bool.optional(),
   /** Active, and the paid period ends within this many days. */
   expiringInDays: z.coerce.number().int().min(1).max(365).optional(),
 });
@@ -85,7 +100,7 @@ export const BULK_MAX = 500;
 const bulkFilter = listSubscribersSchema.omit({ limit: true, cursor: true, tenantId: true });
 export const bulkSchema = z
   .object({
-    action: z.enum(['renew', 'disconnect', 'disable', 'enable', 'changePlan', 'assignReseller', 'setExpiry', 'delete']),
+    action: z.enum(['renew', 'disconnect', 'disable', 'enable', 'changePlan', 'assignReseller', 'setExpiry', 'delete', 'addBalance', 'addDebt']),
     tenantId: z.uuid().optional(),
     /** Either these subscribers... */
     ids: z.array(z.uuid()).min(1).max(BULK_MAX).optional(),
@@ -95,6 +110,10 @@ export const bulkSchema = z
     planId: z.uuid().optional(),
     resellerId: z.uuid().nullable().optional(),
     expiresAt: z.coerce.date().optional(),
+    payWith: z.literal('BALANCE').optional(),
+    allowDebt: z.boolean().optional(),
+    amount: amountSchema.optional(),
+    note: text(200).optional(),
   })
   .superRefine((v, ctx) => {
     const need = (ok: boolean, path: string, message: string) => ok || ctx.addIssue({ code: 'custom', path: [path], message });
@@ -102,5 +121,6 @@ export const bulkSchema = z
     if (v.action === 'changePlan') need(!!v.planId, 'planId', 'planId is required');
     if (v.action === 'assignReseller') need(v.resellerId !== undefined, 'resellerId', 'resellerId is required (null for the provider)');
     if (v.action === 'setExpiry') need(!!v.expiresAt, 'expiresAt', 'expiresAt is required');
+    if (v.action === 'addBalance' || v.action === 'addDebt') need(!!v.amount, 'amount', 'amount is required');
   });
 export type Bulk = z.infer<typeof bulkSchema>;

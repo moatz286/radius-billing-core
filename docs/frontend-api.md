@@ -34,6 +34,7 @@ Every error is `{ "statusCode": 409, "error": "Conflict", "message": "…English
 | `SUBSCRIBER_USERNAME_TAKEN` | 409 | the username is used by a subscriber or a voucher | |
 | `SUBSCRIBER_DISABLED` | 409 | renewing a disabled subscriber | |
 | `SUBSCRIBER_ONLINE` | 409 | deleting a subscriber who is online | |
+| `SUBSCRIBER_BALANCE_INSUFFICIENT` | 402 | renewing from a balance that does not cover it (without `allowDebt`) | `available`, `retailTotal` |
 
 New codes may be added; existing ones are not renamed.
 

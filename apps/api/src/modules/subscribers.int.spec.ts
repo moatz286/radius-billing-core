@@ -403,4 +403,139 @@ describe.skipIf(!TEST_DB_URL)('subscriber accounts', () => {
       expect((await bulk(r.token, { action: 'changePlan', ids: [mine.id], planId: plan2.id })).status).toBe(403);
     });
   });
+
+  describe('balance and debt', () => {
+    const topup = (token: string, id: string, amount: string | number, k = key(), extra: Record<string, unknown> = {}) =>
+      t.call('POST', `/subscribers/${id}/balance`, { token, headers: { 'idempotency-key': k }, body: { amount, ...extra } });
+    const debt = (token: string, id: string, amount: string | number, k = key()) =>
+      t.call('POST', `/subscribers/${id}/debt`, { token, headers: { 'idempotency-key': k }, body: { amount, note: 'on credit' } });
+    const fresh = async () => (await create(adminA.token)).body.subscriber;
+    const bal = async (id: string) => (await t.call('GET', `/subscribers/${id}`, { token: adminA.token })).body.balance;
+
+    it('starts at zero, takes a top-up, and shows it in the ledger', async () => {
+      const sub = await fresh();
+      expect(sub.balance).toBe('0.00');
+      expect(sub.debtSince).toBeNull();
+      const res = await topup(adminA.token, sub.id, '500.50', key(), { note: 'cash at the counter' });
+      expect(res.status).toBe(201);
+      expect(res.body.entry).toMatchObject({ kind: 'TOPUP', amount: '500.50', balanceAfter: '500.50', note: 'cash at the counter', createdBy: adminA.id });
+      expect(res.body.subscriber.balance).toBe('500.50');
+      const ledger = (await t.call('GET', `/subscribers/${sub.id}/ledger`, { token: adminA.token })).body;
+      expect(ledger).toMatchObject({ balance: '500.50', nextCursor: null });
+      expect(ledger.items).toHaveLength(1);
+    });
+    it('replays a retry, refuses the same key for another amount, and validates', async () => {
+      const sub = await fresh();
+      const k = key();
+      await topup(adminA.token, sub.id, 100, k);
+      const again = await topup(adminA.token, sub.id, 100, k);
+      expect(again.body.replayed).toBe(true);
+      expect(await bal(sub.id)).toBe('100.00');
+      expect((await topup(adminA.token, sub.id, 200, k)).body.code).toBe('IDEMPOTENCY_KEY_REUSED');
+      for (const bad of [0, '-5', '1.234', 'abc']) expect((await topup(adminA.token, sub.id, bad)).status).toBe(400);
+      expect((await t.call('POST', `/subscribers/${sub.id}/balance`, { token: adminA.token, body: { amount: 5 } })).status).toBe(400); // no key
+    });
+    it('adds up exactly when requests arrive together', async () => {
+      const sub = await fresh();
+      await Promise.all(Array.from({ length: 8 }, () => topup(adminA.token, sub.id, '12.50')));
+      expect(await bal(sub.id)).toBe('100.00');
+      expect((await t.call('GET', `/subscribers/${sub.id}/ledger`, { token: adminA.token })).body.items).toHaveLength(8);
+    });
+    it('records debt (admin only), and a top-up clears it', async () => {
+      const sub = await fresh();
+      const r = await t.reseller({ tenantId: tenantA.id });
+      await t.call('PATCH', `/subscribers/${sub.id}`, { token: adminA.token, body: { resellerId: r.id } });
+      expect((await debt(r.token, sub.id, 100)).status).toBe(403);
+      const owed = await debt(adminA.token, sub.id, '300');
+      expect(owed.body.entry).toMatchObject({ kind: 'DEBT', amount: '-300.00', balanceAfter: '-300.00' });
+      expect(owed.body.subscriber.balance).toBe('-300.00');
+      const since = owed.body.subscriber.debtSince;
+      expect(since).not.toBeNull();
+      const part = await topup(adminA.token, sub.id, 100);
+      expect(part.body.subscriber).toMatchObject({ balance: '-200.00', debtSince: since }); // still owing, same date
+      const cleared = await topup(r.token, sub.id, 250); // the reseller collects it
+      expect(cleared.body.subscriber).toMatchObject({ balance: '50.00', debtSince: null });
+    });
+    it('renews from the balance, and refuses when it is not enough', async () => {
+      const sub = await fresh();
+      const before = await t.db.transaction.count({ where: { subscriberId: sub.id } });
+      const poor = await renew(adminA.token, sub.id, { payWith: 'BALANCE' });
+      expect(poor.status).toBe(402);
+      expect(poor.body).toMatchObject({ code: 'SUBSCRIBER_BALANCE_INSUFFICIENT', available: '0.00', retailTotal: '1000.00' });
+      expect(await t.db.transaction.count({ where: { subscriberId: sub.id } })).toBe(before);
+      await topup(adminA.token, sub.id, 1500);
+      const k = key();
+      const ok = await renew(adminA.token, sub.id, { payWith: 'BALANCE' }, k);
+      expect(ok.status).toBe(201);
+      expect(ok.body.subscriber.balance).toBe('500.00');
+      const entries = (await t.call('GET', `/subscribers/${sub.id}/ledger`, { token: adminA.token })).body.items;
+      expect(entries[0]).toMatchObject({ kind: 'RENEWAL', amount: '-1000.00', balanceAfter: '500.00', transactionId: ok.body.transactionId });
+      const tx = await t.db.transaction.findUniqueOrThrow({ where: { id: ok.body.transactionId } });
+      expect(tx.meta).toMatchObject({ payment: { method: 'BALANCE', balanceAfter: '500.00' } });
+      expect((await renew(adminA.token, sub.id, { payWith: 'BALANCE' }, k)).body.replayed).toBe(true); // not charged twice
+      expect(await bal(sub.id)).toBe('500.00');
+    });
+    it('renews on credit when allowed: the shortfall becomes debt', async () => {
+      const sub = await fresh();
+      await topup(adminA.token, sub.id, 400);
+      const res = await renew(adminA.token, sub.id, { payWith: 'BALANCE', allowDebt: true });
+      expect(res.body.subscriber).toMatchObject({ balance: '-600.00' });
+      expect(res.body.subscriber.debtSince).not.toBeNull();
+      expect((await t.call('GET', `/subscribers?debtors=true&q=${sub.username}`, { token: adminA.token })).body.items.map((x: any) => x.id)).toEqual([sub.id]);
+      expect((await t.call('GET', `/subscribers?debtors=false&q=${sub.username}`, { token: adminA.token })).body.items).toEqual([]);
+    });
+    it("a reseller's wallet is still charged when the customer pays from balance, and cash cannot be mixed in", async () => {
+      const r = await t.reseller({ tenantId: tenantA.id, balance: '5000', creditLimit: '0', discountPct: '10' });
+      const sub = (await create(r.token)).body.subscriber; // wallet 5000 -> 4100
+      await topup(r.token, sub.id, 1000);
+      const res = await renew(r.token, sub.id, { payWith: 'BALANCE' });
+      expect(res.body).toMatchObject({ total: '900.00', balance: '3200.00' });
+      expect(res.body.subscriber.balance).toBe('0.00');
+      expect((await renew(r.token, sub.id, { payWith: 'BALANCE', tender: { method: 'CASH', received: '1000' } })).status).toBe(400);
+    });
+    it('a failed renewal from balance leaves the wallet untouched', async () => {
+      const r = await t.reseller({ tenantId: tenantA.id, balance: '5000', creditLimit: '0' });
+      const sub = (await create(r.token)).body.subscriber; // wallet 4000
+      expect((await renew(r.token, sub.id, { payWith: 'BALANCE' })).status).toBe(402);
+      expect((await t.db.reseller.findUniqueOrThrow({ where: { id: r.id } })).balance.toFixed(2)).toBe('4000.00');
+    });
+    it('totals in the summary, and entries cannot be edited', async () => {
+      const before = (await t.call('GET', '/subscribers/summary', { token: adminB.token })).body;
+      expect(before).toMatchObject({ debtors: 0, totalDebt: '0.00', totalCredit: '0.00' });
+      const planB = await t.plan(adminB.token, { code: 'BHOME', price: '100' });
+      const sub = (await t.call('POST', '/subscribers', { token: adminB.token, headers: { 'idempotency-key': key() }, body: { username: name(), fullName: 'B', planId: planB.id } })).body.subscriber;
+      await t.call('POST', `/subscribers/${sub.id}/debt`, { token: adminB.token, headers: { 'idempotency-key': key() }, body: { amount: 70 } });
+      const other = (await t.call('POST', '/subscribers', { token: adminB.token, headers: { 'idempotency-key': key() }, body: { username: name(), fullName: 'C', planId: planB.id } })).body.subscriber;
+      await t.call('POST', `/subscribers/${other.id}/balance`, { token: adminB.token, headers: { 'idempotency-key': key() }, body: { amount: 30 } });
+      expect((await t.call('GET', '/subscribers/summary', { token: adminB.token })).body).toMatchObject({ debtors: 1, totalDebt: '70.00', totalCredit: '30.00' });
+      await expect(t.db.subscriberEntry.updateMany({ data: { note: 'tampered' } })).rejects.toThrow(/append-only/);
+      await expect(t.db.subscriberEntry.deleteMany({})).rejects.toThrow(/append-only/);
+    });
+    it("is invisible across tenants and resellers", async () => {
+      const sub = await fresh();
+      expect((await topup(adminB.token, sub.id, 10)).status).toBe(404);
+      expect((await t.call('GET', `/subscribers/${sub.id}/ledger`, { token: adminB.token })).status).toBe(404);
+      const r = await t.reseller({ tenantId: tenantA.id });
+      expect((await topup(r.token, sub.id, 10)).status).toBe(404);
+    });
+    it('works in bulk: top-ups for a reseller, debt for an admin, safe to retry', async () => {
+      const r = await t.reseller({ tenantId: tenantA.id, balance: '50000' });
+      const a = (await create(r.token)).body.subscriber;
+      const b = (await create(r.token)).body.subscriber;
+      const bulk = (token: string, body: Record<string, unknown>, k?: string) => t.call('POST', '/subscribers/bulk', { token, headers: k ? { 'idempotency-key': k } : {}, body });
+      const k = key();
+      const res = await bulk(r.token, { action: 'addBalance', ids: [a.id, b.id], amount: '75' }, k);
+      expect(res.body).toMatchObject({ succeeded: 2, failed: 0 });
+      await bulk(r.token, { action: 'addBalance', ids: [a.id, b.id], amount: '75' }, k);
+      expect(await bal(a.id)).toBe('75.00');
+      expect((await bulk(r.token, { action: 'addBalance', ids: [a.id], amount: '75' })).status).toBe(400); // no key
+      expect((await bulk(r.token, { action: 'addDebt', ids: [a.id], amount: '5' }, key())).status).toBe(403);
+      expect((await bulk(adminA.token, { action: 'addDebt', ids: [a.id, b.id], amount: '100' }, key())).body.succeeded).toBe(2);
+      expect(await bal(b.id)).toBe('-25.00');
+      expect((await bulk(adminA.token, { action: 'addDebt', ids: [a.id] }, key())).status).toBe(400); // no amount
+      const renewed = await bulk(adminA.token, { action: 'renew', ids: [a.id, b.id], payWith: 'BALANCE' }, key());
+      expect(renewed.body).toMatchObject({ succeeded: 0, failed: 2 });
+      expect(renewed.body.results[0].code).toBe('SUBSCRIBER_BALANCE_INSUFFICIENT');
+    });
+  });
 });
