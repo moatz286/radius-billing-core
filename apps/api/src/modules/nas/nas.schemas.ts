@@ -30,5 +30,14 @@ export const updateNasSchema = z
   .refine((v) => Object.keys(v).length > 0, 'Nothing to update');
 export type UpdateNas = z.infer<typeof updateNasSchema>;
 
-export const listNasSchema = z.object({ tenantId: z.uuid().optional() });
+export const listNasSchema = z.object({
+  tenantId: z.uuid().optional(),
+  /** Only devices in this health state. */
+  status: z.enum(['online', 'degraded', 'offline', 'unknown', 'disabled']).optional(),
+  /** Matches the name, the tunnel address or the description, ignoring case. */
+  q: z.string().trim().min(1).max(60).optional(),
+});
 export type ListNas = z.infer<typeof listNasSchema>;
+
+export const summaryNasSchema = z.object({ tenantId: z.uuid().optional() });
+export type SummaryNas = z.infer<typeof summaryNasSchema>;

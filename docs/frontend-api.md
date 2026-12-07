@@ -30,6 +30,7 @@ Every error is `{ "statusCode": 409, "error": "Conflict", "message": "…English
 | `SHIFT_ALREADY_OPEN` | 409 | opening a shift while one is open | `shiftId` of the open one |
 | `SHIFT_CLOSED` | 409 | closing a shift that is already closed | |
 | `NO_OPEN_SHIFT` | 404 | `GET /pos/shifts/current` with no open shift | |
+| `DEVICE_HAS_OPEN_SESSIONS` | 409 | deleting a device that customers are online through | `openSessions` |
 
 New codes may be added; existing ones are not renamed.
 
@@ -170,4 +171,4 @@ and save the response body as a file (a plain link cannot send the header).
 
 ## Devices
 
-See `devices.md`: `POST /nas`, `PATCH /nas/:id`, `POST /nas/:id/rotate-secret`, health and the router set-up script.
+See `devices.md`: `GET /nas` (with `status` and `q`), `GET /nas/summary`, `POST /nas`, `PATCH /nas/:id`, `DELETE /nas/:id`, `POST /nas/:id/rotate-secret`, health and the router set-up script.

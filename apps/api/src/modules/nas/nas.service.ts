@@ -2,14 +2,15 @@ import { randomBytes } from 'node:crypto';
 import { ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { CryptoService } from '@app/crypto';
 import { DatabaseService, Prisma, type NasDevice } from '@app/database';
+import { conflict, ErrorCode } from '../../common/api-error.js';
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { tenantScope } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { loadEnv } from '../../config/env.js';
-import { deviceHealth, type Health } from './device-health.js';
+import { deviceHealth, type DeviceStatus, type Health } from './device-health.js';
 import { hubPeers, routerScript, type ProvisionSettings } from './provision.js';
-import type { CreateNas, ListNas, UpdateNas } from './nas.schemas.js';
+import type { CreateNas, ListNas, SummaryNas, UpdateNas } from './nas.schemas.js';
 
 /** What the router set-up script needs from the server's settings. */
 export function provisionSettings(env: Pick<ReturnType<typeof loadEnv>, 'WG_HUB_PUBLIC_KEY' | 'WG_HUB_ENDPOINT' | 'WG_HUB_TUNNEL_IP' | 'RADIUS_SERVER_TUNNEL_IP'> = loadEnv()): ProvisionSettings {
@@ -21,6 +22,8 @@ interface Activity {
   openSessions: number;
   failedCommands: number;
 }
+
+const latest = (a: Date | null, b: Date | null) => (a && b ? (a > b ? a : b) : (a ?? b));
 
 /** A device as the API returns it. Neither the RADIUS secret nor the router password is ever included. */
 export function presentNas(n: NasDevice, live?: { health: Health } & Activity) {
@@ -34,7 +37,8 @@ export function presentNas(n: NasDevice, live?: { health: Health } & Activity) {
     apiUser: n.apiUser,
     hasApiPassword: n.apiPassEnc !== null,
     apiPort: n.apiPort,
-    lastSeenAt: n.lastSeenAt,
+    // The later of the last good probe and the last accounting packet, so a router with no API login still has one.
+    lastSeenAt: latest(n.lastSeenAt, live?.lastAccountingAt ?? null),
     isActive: n.isActive,
     ...(live && {
       health: live.health,
@@ -91,9 +95,46 @@ export class NasService {
 
   async list(user: AuthUser, q: ListNas) {
     const where: Prisma.NasDeviceWhereInput = user.role === 'SUPER_ADMIN' && !q.tenantId ? {} : { tenantId: tenantScope(user, q.tenantId) };
+    if (q.q) {
+      where.OR = [
+        { shortname: { contains: q.q, mode: 'insensitive' } },
+        { tunnelIp: { contains: q.q } },
+        { description: { contains: q.q, mode: 'insensitive' } },
+      ];
+    }
     const rows = await this.db.nasDevice.findMany({ where, orderBy: [{ shortname: 'asc' }, { id: 'asc' }] });
     const live = await this.activity(rows);
-    return rows.map((n) => presentNas(n, live.get(n.id)!));
+    return rows.filter((n) => !q.status || live.get(n.id)!.health.status === q.status).map((n) => presentNas(n, live.get(n.id)!));
+  }
+
+  /** How many devices are in each health state, and how many sessions are open across them. */
+  async summary(user: AuthUser, q: SummaryNas) {
+    const where: Prisma.NasDeviceWhereInput = user.role === 'SUPER_ADMIN' && !q.tenantId ? {} : { tenantId: tenantScope(user, q.tenantId) };
+    const rows = await this.db.nasDevice.findMany({ where });
+    const live = await this.activity(rows);
+    const byStatus: Record<DeviceStatus, number> = { online: 0, degraded: 0, offline: 0, unknown: 0, disabled: 0 };
+    let openSessions = 0;
+    for (const n of rows) {
+      const l = live.get(n.id)!;
+      byStatus[l.health.status]++;
+      openSessions += l.openSessions;
+    }
+    return { total: rows.length, ...byStatus, openSessions };
+  }
+
+  /**
+   * Removes a device. Refused while customers are online through it (they would lose the session without a disconnect).
+   * Its tunnel peer and RADIUS client go within about a minute, as when it is switched off.
+   */
+  async remove(user: AuthUser, id: number) {
+    const nas = await this.find(user, id);
+    const { openSessions } = (await this.activity([nas])).get(nas.id)!;
+    if (openSessions > 0) throw conflict(ErrorCode.DEVICE_HAS_OPEN_SESSIONS, `${openSessions} sessions are open on this device`, { openSessions });
+    await this.db.$transaction(async (tx) => {
+      await tx.nasDevice.delete({ where: { id } });
+      await this.audit.record({ tenantId: nas.tenantId, actor: user.id, action: 'nas.delete', entity: 'NasDevice', entityId: String(id), meta: { tunnelIp: nas.tunnelIp, shortname: nas.shortname } }, tx);
+    });
+    return { deleted: true };
   }
 
   async get(user: AuthUser, id: number) {

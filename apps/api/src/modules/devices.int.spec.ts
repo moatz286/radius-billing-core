@@ -86,6 +86,41 @@ describe.skipIf(!TEST_DB_URL)('device health and provisioning', () => {
       expect(list.find((x: any) => x.id === d.id).health.status).toBe('disabled');
       expect(list.every((x: any) => x.health && 'openSessions' in x)).toBe(true);
     });
+    it('filters by status and search, and counts each state', async () => {
+      const tag = `Filt${++n}`;
+      const on = await make({ shortname: `${tag} on` });
+      const off = await make({ shortname: `${tag} off` });
+      await accounting(on.tunnelIp, 1);
+      await t.call('PATCH', `/nas/${off.id}`, { token: adminA.token, body: { isActive: false } });
+      const get = async (qs: string) => (await t.call('GET', `/nas?${qs}`, { token: adminA.token })).body;
+      expect((await get(`q=${tag.toLowerCase()}`)).map((d: any) => d.id).sort((a: number, b: number) => a - b)).toEqual([on.id, off.id].sort((a, b) => a - b));
+      expect((await get(`q=${tag}&status=online`)).map((d: any) => d.id)).toEqual([on.id]);
+      expect((await get(`q=${tag}&status=disabled`)).map((d: any) => d.id)).toEqual([off.id]);
+      expect((await t.call('GET', '/nas?status=bogus', { token: adminA.token })).status).toBe(400);
+      const sum = (await t.call('GET', '/nas/summary', { token: adminA.token })).body;
+      expect(sum.total).toBe(sum.online + sum.degraded + sum.offline + sum.unknown + sum.disabled);
+      expect(sum.online).toBeGreaterThanOrEqual(1);
+      expect(sum.openSessions).toBeGreaterThanOrEqual(1);
+      expect((await t.call('GET', '/nas/summary', { token: adminB.token })).body).toMatchObject({ total: 0, openSessions: 0 });
+    });
+    it('shows last seen from accounting when no probe has succeeded', async () => {
+      const d = await make();
+      expect((await health(d.id)).lastSeenAt).toBeNull();
+      await accounting(d.tunnelIp, 3, true);
+      expect((await health(d.id)).lastSeenAt).not.toBeNull();
+    });
+    it('deletes a device, but not one with open sessions, nor another tenant\'s', async () => {
+      const busy = await make();
+      await accounting(busy.tunnelIp, 1);
+      const refused = await t.call('DELETE', `/nas/${busy.id}`, { token: adminA.token });
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({ code: 'DEVICE_HAS_OPEN_SESSIONS', openSessions: 1 });
+      const idle = await make();
+      expect((await t.call('DELETE', `/nas/${idle.id}`, { token: adminB.token })).status).toBe(404);
+      expect((await t.call('DELETE', `/nas/${idle.id}`, { token: adminA.token })).body).toEqual({ deleted: true });
+      expect((await t.call('GET', `/nas/${idle.id}`, { token: adminA.token })).status).toBe(404);
+      expect(await t.db.auditLog.count({ where: { action: 'nas.delete', entityId: String(idle.id) } })).toBe(1);
+    });
     it("never shows another tenant's router, nor secrets", async () => {
       const d = await make({ apiUser: 'billing', apiPassword: 'router-pass' });
       expect((await t.call('GET', `/nas/${d.id}`, { token: adminB.token })).status).toBe(404);

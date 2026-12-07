@@ -41,6 +41,16 @@ plus **`radiusSecret`** (shown only now), **`routerosScript`** (the set-up scrip
 changed** (it is the device's identity: add a new device instead). Switching `isActive` off removes its tunnel peer and
 RADIUS client within about a minute.
 
+**`GET /nas`** → an array of devices. Optional `status` (`online`, `degraded`, `offline`, `unknown`, `disabled`) and `q`
+(matches name, tunnel address or description, ignoring case). `lastSeenAt` is the later of the last good probe and the
+last accounting packet, so a router with no API login still has one.
+
+**`GET /nas/summary`** → `{ "total": 12, "online": 8, "degraded": 1, "offline": 1, "unknown": 1, "disabled": 1, "openSessions": 143 }`,
+for the header of the device screen.
+
+**`DELETE /nas/:id`** → `{ "deleted": true }`. Refused with 409 `DEVICE_HAS_OPEN_SESSIONS` (and `openSessions`) while customers
+are online through it. Its tunnel peer and RADIUS client go within about a minute. Use `isActive: false` to keep the record.
+
 **`POST /nas/:id/rotate-secret`** (200)
 ```json
 { "id": 7, "radiusSecret": "<24 characters>", "routerosScript": "# …", "missingSettings": [] }

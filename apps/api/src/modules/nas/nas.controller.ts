@@ -1,10 +1,10 @@
-import { Body, Controller, Get, Header, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Param, Patch, Post, Query } from '@nestjs/common';
 import { CurrentUser } from '@nestjs/authentication';
 import { Can } from '@nestjs/authorization';
 import { z } from 'zod';
 import { AccessPolicy } from '../../common/access.policy.js';
 import type { AuthUser } from '../auth/auth-user.js';
-import { createNasSchema, listNasSchema, updateNasSchema, type CreateNas, type ListNas, type UpdateNas } from './nas.schemas.js';
+import { createNasSchema, listNasSchema, summaryNasSchema, updateNasSchema, type CreateNas, type ListNas, type SummaryNas, type UpdateNas } from './nas.schemas.js';
 import { NasService } from './nas.service.js';
 
 const idSchema = z.coerce.number().int().positive();
@@ -23,6 +23,13 @@ export class NasController {
   @Get()
   list(@CurrentUser() user: AuthUser, @Query({ schema: listNasSchema }) query: ListNas) {
     return this.nas.list(user, query);
+  }
+
+  /** Counts per health state, for the header of the device screen. */
+  @Can(AccessPolicy, 'tenantAdmin')
+  @Get('summary')
+  summary(@CurrentUser() user: AuthUser, @Query({ schema: summaryNasSchema }) query: SummaryNas) {
+    return this.nas.summary(user, query);
   }
 
   /** The hub's WireGuard peers, as text to append to its interface config. Platform operator only. */
@@ -57,5 +64,11 @@ export class NasController {
   @Post(':id/rotate-secret')
   rotate(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: number) {
     return this.nas.rotateSecret(user, id);
+  }
+
+  @Can(AccessPolicy, 'tenantAdmin')
+  @Delete(':id')
+  remove(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: number) {
+    return this.nas.remove(user, id);
   }
 }
