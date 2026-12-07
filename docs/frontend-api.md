@@ -179,4 +179,4 @@ See `devices.md`: `GET /nas` (with `status` and `q`), `GET /nas/summary`, `POST 
 
 ## Subscribers
 
-See `subscribers.md`: customers with a standing PPPoE or hotspot login, renewed with `POST /subscribers/:id/renew`.
+See `subscribers.md`: customers with a standing PPPoE or hotspot login, renewed with `POST /subscribers/:id/renew`, with a balance and debt, bulk actions and the provider's policies (`/settings/subscribers`).

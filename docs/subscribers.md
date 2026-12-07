@@ -116,6 +116,30 @@ Results are in the order of `ids`. `code` is the same code the single endpoint w
 tenant's or another reseller's subscriber is `NOT_FOUND`. **Retrying a renewal with the same `Idempotency-Key` is safe**: those already renewed are not charged again,
 and the ones that failed are tried again.
 
+## Provider policies: `/settings/subscribers`
+
+What a provider chooses for **its own** subscribers. Tenant admins only (a super admin adds `?tenantId=`). All three are off by default.
+
+`GET /settings/subscribers` → the current values; `PATCH /settings/subscribers` changes only what is sent (nested objects merge) and answers with the new values plus a `preview`:
+```json
+{ "expiryHour": 0,
+  "stopDebtors": { "enabled": true, "afterDays": 3 },
+  "deleteExpired": { "enabled": true, "afterMonths": 3 },
+  "preview": { "wouldSuspend": 12, "wouldDelete": 40 } }
+```
+
+| Setting | Meaning |
+|---|---|
+| `expiryHour` (0-23 or `null`) | A paid period ends at this **Khartoum** hour instead of the exact minute it was bought. The end is **rounded up** to the next such hour, so a customer never loses time he paid for. Applies to renewals and first activations from now on; a manual `expiry` stays exact. |
+| `stopDebtors` `{ enabled, afterDays 1-60 }` | A subscriber who has owed money (`debtSince`) for this long is **suspended**: locked, cut off if online, `status: DISABLED` with `disabledReason: "DEBT"`. A payment that brings the balance to zero or more lifts it by itself (`disabledReason: "ADMIN"` locks are never lifted by a payment). Enabling a suspended debtor by hand while the debt stands **restarts the grace period**. |
+| `deleteExpired` `{ enabled, afterMonths 1-24 }` | An `EXPIRED` subscriber whose period ended more than this long ago is **deleted**, login included. **Irreversible.** Subscribers who owe money are kept. The ledgers and accounting history stay. Each run writes an audit row (`subscriber.purge-expired`) naming the first 50 usernames. |
+
+`GET /settings/subscribers/preview` says how many subscribers the saved policies would act on right now. **Check it before switching a policy on:**
+the job-worker (every minute) applies it to everyone already past the limit at the next run, up to 200 per tenant per run.
+
+Not copied from other panels, on purpose: a per-tenant "devices per card" and "bind a card to its first device" already exist **per plan** (`simultaneousUse`, `macBind`),
+and our logins are not tied to a particular router, so "allow login from any server" has nothing to switch.
+
 ## Notes for the router
 
 The set-up script (`POST /nas`, `GET /nas/:id/provision`) points both the hotspot and PPP at RADIUS

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { expireSubscribers } from '@app/radius';
+import { expireSubscribers, purgeExpiredSubscribers, suspendDebtors } from '@app/radius';
 import { TEST_DB_URL, startTestApp, type TestApp } from '../testing/test-app.js';
 
 describe.skipIf(!TEST_DB_URL)('subscriber accounts', () => {
@@ -536,6 +536,129 @@ describe.skipIf(!TEST_DB_URL)('subscriber accounts', () => {
       const renewed = await bulk(adminA.token, { action: 'renew', ids: [a.id, b.id], payWith: 'BALANCE' }, key());
       expect(renewed.body).toMatchObject({ succeeded: 0, failed: 2 });
       expect(renewed.body.results[0].code).toBe('SUBSCRIBER_BALANCE_INSUFFICIENT');
+    });
+  });
+
+  describe('tenant policies', () => {
+    let tenantC: { id: string };
+    let adminC: { token: string };
+    let planC: any;
+    beforeAll(async () => {
+      tenantC = await t.tenant('subs-policy');
+      adminC = await t.user({ role: 'TENANT_ADMIN', tenantId: tenantC.id });
+      planC = await t.plan(adminC.token, { code: 'PC', price: '100', validitySeconds: 30 * 86_400 });
+    });
+    const settings = (token: string, body?: Record<string, unknown>) => (body ? t.call('PATCH', '/settings/subscribers', { token, body }) : t.call('GET', '/settings/subscribers', { token }));
+    const mk = async (o: Record<string, unknown> = {}) =>
+      (await t.call('POST', '/subscribers', { token: adminC.token, headers: { 'idempotency-key': key() }, body: { username: name(), fullName: 'P', planId: planC.id, ...o } })).body.subscriber;
+    const owe = async (id: string, amount: number, daysAgo: number) => {
+      await t.call('POST', `/subscribers/${id}/debt`, { token: adminC.token, headers: { 'idempotency-key': key() }, body: { amount } });
+      await t.db.subscriber.update({ where: { id }, data: { debtSince: new Date(Date.now() - daysAgo * 86_400_000) } });
+    };
+
+    it('reads defaults, changes only what is sent, and keeps other settings', async () => {
+      expect((await settings(adminC.token)).body).toEqual({ expiryHour: null, stopDebtors: { enabled: false, afterDays: 3 }, deleteExpired: { enabled: false, afterMonths: 3 } });
+      await t.db.tenant.update({ where: { id: tenantC.id }, data: { settings: { toAccount: 'keep-me' } } });
+      const res = await settings(adminC.token, { stopDebtors: { enabled: true } });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ expiryHour: null, stopDebtors: { enabled: true, afterDays: 3 }, deleteExpired: { enabled: false } });
+      expect((await settings(adminC.token, { expiryHour: 0, deleteExpired: { afterMonths: 6 } })).body).toMatchObject({ expiryHour: 0, stopDebtors: { enabled: true, afterDays: 3 }, deleteExpired: { enabled: false, afterMonths: 6 } });
+      expect((await t.db.tenant.findUniqueOrThrow({ where: { id: tenantC.id } })).settings).toMatchObject({ toAccount: 'keep-me', subscribers: { expiryHour: 0 } });
+      expect((await settings(adminC.token, { expiryHour: null })).body.expiryHour).toBeNull();
+      expect(await t.db.auditLog.count({ where: { tenantId: tenantC.id, action: 'tenant.subscriber-settings' } })).toBe(3);
+    });
+    it('validates, and is for admins of that tenant only', async () => {
+      for (const bad of [{}, { expiryHour: 24 }, { expiryHour: 1.5 }, { stopDebtors: {} }, { stopDebtors: { afterDays: 0 } }, { deleteExpired: { afterMonths: 25 } }]) expect((await settings(adminC.token, bad)).status).toBe(400);
+      const r = await t.reseller({ tenantId: tenantC.id });
+      expect((await settings(r.token)).status).toBe(403);
+      expect((await settings(r.token, { expiryHour: 1 })).status).toBe(403);
+      expect((await settings(adminA.token)).body.stopDebtors.enabled).toBe(false); // another tenant is unaffected
+      const root = await t.user({ role: 'SUPER_ADMIN' });
+      expect((await t.call('GET', `/settings/subscribers?tenantId=${tenantC.id}`, { token: root.token })).status).toBe(200);
+      expect((await t.call('GET', '/settings/subscribers', { token: root.token })).status).toBe(400); // must name a tenant
+    });
+
+    it('ends paid periods on the chosen Khartoum hour, rounding up', async () => {
+      await settings(adminC.token, { expiryHour: 0 });
+      const sub = await mk();
+      const ends = new Date(sub.expiresAt);
+      const local = new Date(ends.getTime() + 2 * 3_600_000);
+      expect([local.getUTCHours(), local.getUTCMinutes(), local.getUTCSeconds()]).toEqual([0, 0, 0]);
+      const exact = Date.now() + 30 * 86_400_000;
+      expect(ends.getTime()).toBeGreaterThanOrEqual(exact);
+      expect(ends.getTime() - exact).toBeLessThan(86_400_000);
+      expect((await t.call('POST', `/subscribers/${sub.id}/renew`, { token: adminC.token, headers: { 'idempotency-key': key() }, body: {} })).body.subscriber.expiresAt)
+        .toBe(new Date(ends.getTime() + 30 * 86_400_000).toISOString()); // stays on the hour, a period later
+      await settings(adminC.token, { expiryHour: null });
+    });
+
+    it('suspends debtors after the grace period, cuts them off, and a payment lifts it', async () => {
+      await settings(adminC.token, { stopDebtors: { enabled: true, afterDays: 3 } });
+      const dev = await t.call('POST', '/nas', { token: adminC.token, body: { shortname: 'RC', tunnelIp: '10.200.9.8', wgPublicKey: `${'F'.repeat(43)}=` } });
+      const late = await mk();
+      const recent = await mk();
+      const fine = await mk();
+      await owe(late.id, 50, 4);
+      await owe(recent.id, 50, 1);
+      await accounting(late.username, dev.body.tunnelIp);
+      expect((await t.call('GET', '/settings/subscribers/preview', { token: adminC.token })).body.wouldSuspend).toBe(1);
+      expect((await suspendDebtors(t.db)).suspended).toBe(1);
+      const got = (await t.call('GET', `/subscribers/${late.id}`, { token: adminC.token })).body;
+      expect(got).toMatchObject({ status: 'DISABLED', disabledReason: 'DEBT' });
+      expect((await login(late.username)).check.find((r) => r.attribute === 'Auth-Type')?.value).toBe('Reject');
+      expect(await t.db.sessionCommand.count({ where: { username: late.username, reason: 'subscriber-debt' } })).toBe(1);
+      expect((await t.call('GET', `/subscribers/${recent.id}`, { token: adminC.token })).body.status).toBe('ACTIVE');
+      expect((await t.call('GET', `/subscribers/${fine.id}`, { token: adminC.token })).body.status).toBe('ACTIVE');
+      expect((await suspendDebtors(t.db)).suspended).toBe(0); // already done
+      expect((await t.call('POST', `/subscribers/${late.id}/renew`, { token: adminC.token, headers: { 'idempotency-key': key() }, body: {} })).body.code).toBe('SUBSCRIBER_DISABLED');
+      const part = await t.call('POST', `/subscribers/${late.id}/balance`, { token: adminC.token, headers: { 'idempotency-key': key() }, body: { amount: 20 } });
+      expect(part.body.subscriber).toMatchObject({ status: 'DISABLED', balance: '-30.00' }); // still owing: stays locked
+      const paid = await t.call('POST', `/subscribers/${late.id}/balance`, { token: adminC.token, headers: { 'idempotency-key': key() }, body: { amount: 30 } });
+      expect(paid.body.subscriber).toMatchObject({ status: 'ACTIVE', balance: '0.00', disabledReason: null });
+      expect((await login(late.username)).check.find((r) => r.attribute === 'Auth-Type')).toBeUndefined();
+      await settings(adminC.token, { stopDebtors: { enabled: false } });
+    });
+    it('does nothing when the policy is off, and never lifts an admin\'s lock by a payment', async () => {
+      const sub = await mk();
+      await owe(sub.id, 10, 30);
+      expect((await suspendDebtors(t.db)).suspended).toBe(0);
+      expect((await t.call('GET', `/subscribers/${sub.id}`, { token: adminC.token })).body.status).toBe('ACTIVE');
+      await t.call('POST', `/subscribers/${sub.id}/disable`, { token: adminC.token });
+      expect((await t.call('GET', `/subscribers/${sub.id}`, { token: adminC.token })).body.disabledReason).toBe('ADMIN');
+      await t.call('POST', `/subscribers/${sub.id}/balance`, { token: adminC.token, headers: { 'idempotency-key': key() }, body: { amount: 100 } });
+      expect((await t.call('GET', `/subscribers/${sub.id}`, { token: adminC.token })).body.status).toBe('DISABLED');
+    });
+    it('manual enabling of a suspended debtor restarts the grace period', async () => {
+      await settings(adminC.token, { stopDebtors: { enabled: true, afterDays: 2 } });
+      const sub = await mk();
+      await owe(sub.id, 40, 5);
+      await suspendDebtors(t.db);
+      const enabled = (await t.call('POST', `/subscribers/${sub.id}/enable`, { token: adminC.token })).body;
+      expect(enabled).toMatchObject({ status: 'ACTIVE', disabledReason: null });
+      expect(Date.now() - new Date(enabled.debtSince).getTime()).toBeLessThan(60_000);
+      expect((await suspendDebtors(t.db)).suspended).toBe(0); // not again at once
+      await settings(adminC.token, { stopDebtors: { enabled: false } });
+    });
+
+    it('deletes long-expired accounts, keeps debtors and recent ones, and keeps the ledgers', async () => {
+      await settings(adminC.token, { deleteExpired: { enabled: true, afterMonths: 3 } });
+      const old = await mk();
+      const oldDebtor = await mk();
+      const recent = await mk();
+      const active = await mk();
+      const ago = (days: number) => new Date(Date.now() - days * 86_400_000);
+      for (const [s, days] of [[old, 120], [oldDebtor, 120], [recent, 20]] as const) await t.db.subscriber.update({ where: { id: s.id }, data: { status: 'EXPIRED', expiresAt: ago(days) } });
+      await t.call('POST', `/subscribers/${oldDebtor.id}/debt`, { token: adminC.token, headers: { 'idempotency-key': key() }, body: { amount: 5 } });
+      expect((await t.call('GET', '/settings/subscribers/preview', { token: adminC.token })).body.wouldDelete).toBe(1);
+      expect((await purgeExpiredSubscribers(t.db)).deleted).toBe(1);
+      expect(await t.db.subscriber.count({ where: { id: old.id } })).toBe(0);
+      expect((await login(old.username)).check).toEqual([]);
+      for (const kept of [oldDebtor, recent, active]) expect(await t.db.subscriber.count({ where: { id: kept.id } })).toBe(1);
+      expect(await t.db.transaction.count({ where: { subscriberId: old.id } })).toBe(1); // the ledger stays
+      const audit = await t.db.auditLog.findFirstOrThrow({ where: { tenantId: tenantC.id, action: 'subscriber.purge-expired' } });
+      expect(audit.meta).toMatchObject({ count: 1, usernames: [old.username] });
+      await settings(adminC.token, { deleteExpired: { enabled: false } });
+      expect((await purgeExpiredSubscribers(t.db)).deleted).toBe(0);
     });
   });
 });

@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto';
 import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService, Prisma, type Plan, type Subscriber, type SubscriberEntryKind } from '@app/database';
-import { blockVouchers, deprovisionVouchers, enqueueDisconnects, provisionSubscriber, resetUsage, setExpiration, setMac, setStaticIp, setSubscriberGroup, setSubscriberPassword, unblockVouchers } from '@app/radius';
+import { alignToHour, blockVouchers, deprovisionVouchers, enqueueDisconnects, provisionSubscriber, readSubscriberPolicy, resetUsage, setExpiration, setMac, setStaticIp, setSubscriberGroup, setSubscriberPassword, unblockVouchers } from '@app/radius';
 import { CodedHttpException, ErrorCode, conflict } from '../../common/api-error.js';
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { Decimal, fmt, saleTotal } from '../../common/money.js';
@@ -54,6 +54,8 @@ export function presentSubscriber(s: Subscriber, names?: Names, now = new Date()
     /** Credit when positive, debt when negative. */
     balance: s.balance.toFixed(2),
     debtSince: s.debtSince,
+    /** Why a DISABLED account is locked: an admin did it, or the provider's debt policy. */
+    disabledReason: s.status === 'DISABLED' ? s.disabledReason : null,
     /** Whole days until the paid period ends (0 on the last day, negative once past); null before the first activation. */
     daysLeft: s.expiresAt ? Math.ceil((s.expiresAt.getTime() - now.getTime()) / DAY_MS) : null,
     createdAt: s.createdAt,
@@ -163,7 +165,8 @@ export class SubscribersService {
     const now = new Date();
     const previousExpiresAt = sub.expiresAt;
     const base = sub.expiresAt && sub.expiresAt > now ? sub.expiresAt : now;
-    const expiresAt = new Date(base.getTime() + plan.validitySeconds * 1000 * periods);
+    const policy = readSubscriberPolicy((await tx.tenant.findUniqueOrThrow({ where: { id: sub.tenantId }, select: { settings: true } })).settings);
+    const expiresAt = alignToHour(new Date(base.getTime() + plan.validitySeconds * 1000 * periods), policy.expiryHour);
 
     const resellerId = sub.resellerId && user.role === 'RESELLER' ? sub.resellerId : null; // an admin's renewal is a direct sale
     const retailTotal = plan.price.mul(periods);
@@ -390,7 +393,7 @@ export class SubscribersService {
   async disable(user: AuthUser, id: string) {
     const sub = await this.find(user, id);
     const updated = await this.db.$transaction(async (tx) => {
-      const row = await tx.subscriber.update({ where: { id }, data: { status: 'DISABLED' } });
+      const row = await tx.subscriber.update({ where: { id }, data: { status: 'DISABLED', disabledReason: 'ADMIN' } });
       await blockVouchers(tx, [sub.username]);
       await enqueueDisconnects(tx, [sub.username], 'subscriber-disabled', user.id);
       await this.audit.record({ tenantId: sub.tenantId, actor: user.id, action: 'subscriber.disable', entity: 'Subscriber', entityId: id }, tx);
@@ -405,7 +408,9 @@ export class SubscribersService {
     if (sub.status !== 'DISABLED') return this.present(sub, this.db);
     const status = !sub.expiresAt ? 'PENDING' : sub.expiresAt > new Date() ? 'ACTIVE' : 'EXPIRED';
     const updated = await this.db.$transaction(async (tx) => {
-      const row = await tx.subscriber.update({ where: { id }, data: { status } });
+      // Lifting a debt suspension by hand while the debt stands restarts the grace period, or the next run would suspend it again.
+      const restartGrace = sub.disabledReason === 'DEBT' && sub.balance.lt(0);
+      const row = await tx.subscriber.update({ where: { id }, data: { status, disabledReason: null, ...(restartGrace && { debtSince: new Date() }) } });
       if (status === 'ACTIVE') await unblockVouchers(tx, [sub.username]);
       await this.audit.record({ tenantId: sub.tenantId, actor: user.id, action: 'subscriber.enable', entity: 'Subscriber', entityId: id, meta: { status } }, tx);
       return row;
@@ -488,6 +493,7 @@ export class SubscribersService {
     try {
       return await this.db.$transaction(async (tx) => {
         const balanceAfter = await this.post(tx, sub, amount);
+        if (kind === 'TOPUP' && balanceAfter.gte(0) && sub.status === 'DISABLED' && sub.disabledReason === 'DEBT') await this.liftDebtSuspension(tx, sub);
         const row = await tx.subscriberEntry.create({ data: { tenantId: sub.tenantId, subscriberId: sub.id, kind, amount, balanceAfter, note: input.note ?? null, idempotencyKey, createdBy: user.id } });
         await this.audit.record({ tenantId: sub.tenantId, actor: user.id, action: kind === 'TOPUP' ? 'subscriber.add-balance' : 'subscriber.add-debt', entity: 'Subscriber', entityId: sub.id, meta: { amount: amount.toFixed(2), balanceAfter: balanceAfter.toFixed(2) } }, tx);
         return { entry: presentEntry(row), subscriber: await this.present(await tx.subscriber.findUniqueOrThrow({ where: { id: sub.id } }), tx) };
@@ -499,6 +505,14 @@ export class SubscribersService {
       }
       throw e;
     }
+  }
+
+  /** The debt that locked this account is paid: open it again as it would be (active until its date, expired after it, pending if never paid). */
+  private async liftDebtSuspension(tx: Prisma.TransactionClient, sub: Subscriber) {
+    const status = !sub.expiresAt ? 'PENDING' : sub.expiresAt > new Date() ? 'ACTIVE' : 'EXPIRED';
+    await tx.subscriber.update({ where: { id: sub.id }, data: { status, disabledReason: null } });
+    if (status === 'ACTIVE') await unblockVouchers(tx, [sub.username]);
+    await this.audit.record({ tenantId: sub.tenantId, actor: 'system', action: 'subscriber.debt-cleared', entity: 'Subscriber', entityId: sub.id, meta: { status } }, tx);
   }
 
   private async replayEntry(sub: Subscriber, idempotencyKey: string, kind: SubscriberEntryKind, amount: Decimal) {
