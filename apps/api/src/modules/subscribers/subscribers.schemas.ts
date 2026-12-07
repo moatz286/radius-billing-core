@@ -37,6 +37,8 @@ export const updateSubscriberSchema = z
     boundMac: macSchema.nullable(),
     /** Moves the subscriber to another plan at once, free of charge (admin only). Online sessions are ended so the new limits apply. */
     planId: z.uuid(),
+    /** Hands the customer to a reseller, or back to the provider with null (admin only). */
+    resellerId: z.uuid().nullable(),
   })
   .partial()
   .refine((v) => Object.keys(v).length > 0, 'Nothing to update');
@@ -72,3 +74,33 @@ export type ListSubscribers = z.infer<typeof listSubscribersSchema>;
 
 export const summarySubscribersSchema = z.object({ tenantId: z.uuid().optional() });
 export type SummarySubscribers = z.infer<typeof summarySubscribersSchema>;
+
+export const expirySchema = z.object({
+  /** The new end of the paid period. In the past, the account expires now; in the future, it is open until then (and a never-paid one is opened free of charge). */
+  expiresAt: z.coerce.date().min(new Date('2020-01-01'), 'Too far in the past').max(new Date('2100-01-01'), 'Too far ahead'),
+});
+export type SetExpiry = z.infer<typeof expirySchema>;
+
+export const BULK_MAX = 500;
+const bulkFilter = listSubscribersSchema.omit({ limit: true, cursor: true, tenantId: true });
+export const bulkSchema = z
+  .object({
+    action: z.enum(['renew', 'disconnect', 'disable', 'enable', 'changePlan', 'assignReseller', 'setExpiry', 'delete']),
+    tenantId: z.uuid().optional(),
+    /** Either these subscribers... */
+    ids: z.array(z.uuid()).min(1).max(BULK_MAX).optional(),
+    /** ...or everyone the list filters select (at most 500). */
+    filter: bulkFilter.optional(),
+    periods: z.number().int().min(1).max(36).optional(),
+    planId: z.uuid().optional(),
+    resellerId: z.uuid().nullable().optional(),
+    expiresAt: z.coerce.date().optional(),
+  })
+  .superRefine((v, ctx) => {
+    const need = (ok: boolean, path: string, message: string) => ok || ctx.addIssue({ code: 'custom', path: [path], message });
+    need(!!v.ids !== !!v.filter, 'ids', 'Give either ids or filter, not both and not neither');
+    if (v.action === 'changePlan') need(!!v.planId, 'planId', 'planId is required');
+    if (v.action === 'assignReseller') need(v.resellerId !== undefined, 'resellerId', 'resellerId is required (null for the provider)');
+    if (v.action === 'setExpiry') need(!!v.expiresAt, 'expiresAt', 'expiresAt is required');
+  });
+export type Bulk = z.infer<typeof bulkSchema>;

@@ -6,8 +6,8 @@ import { AccessPolicy } from '../../common/access.policy.js';
 import { requireIdempotencyKey } from '../../common/idempotency.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import {
-  createSubscriberSchema, listSubscribersSchema, passwordBodySchema, renewSchema, summarySubscribersSchema, updateSubscriberSchema,
-  type CreateSubscriber, type ListSubscribers, type PasswordBody, type Renew, type SummarySubscribers, type UpdateSubscriber,
+  bulkSchema, createSubscriberSchema, expirySchema, listSubscribersSchema, passwordBodySchema, renewSchema, summarySubscribersSchema, updateSubscriberSchema,
+  type Bulk, type CreateSubscriber, type SetExpiry, type ListSubscribers, type PasswordBody, type Renew, type SummarySubscribers, type UpdateSubscriber,
 } from './subscribers.schemas.js';
 import { SubscribersService } from './subscribers.service.js';
 
@@ -28,6 +28,13 @@ export class SubscribersController {
   @Get()
   list(@CurrentUser() user: AuthUser, @Query({ schema: listSubscribersSchema }) query: ListSubscribers) {
     return this.subscribers.list(user, query);
+  }
+
+  /** One action over many subscribers (by ids, or by the list's filters). Each is its own transaction; the reply says which failed and why. */
+  @Can(AccessPolicy, 'seller')
+  @Post('bulk')
+  bulk(@CurrentUser() user: AuthUser, @Headers('idempotency-key') key: string | undefined, @Body({ schema: bulkSchema }) body: Bulk) {
+    return this.subscribers.bulk(user, body, key);
   }
 
   @Can(AccessPolicy, 'seller')
@@ -64,6 +71,12 @@ export class SubscribersController {
   @Post(':id/disconnect')
   disconnect(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string) {
     return this.subscribers.disconnect(user, id);
+  }
+
+  @Can(AccessPolicy, 'tenantAdmin')
+  @Post(':id/expiry')
+  expiry(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Body({ schema: expirySchema }) body: SetExpiry) {
+    return this.subscribers.setExpiry(user, id, body);
   }
 
   @Can(AccessPolicy, 'tenantAdmin')

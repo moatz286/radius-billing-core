@@ -29,7 +29,9 @@ admin (the whole tenant; direct sales). Locking, deleting and changing a plan wi
 | `GET /subscribers` | list: `status`, `service`, `planId`, `resellerId`, `q` (username, name or phone), `online=true\|false`, `expiringInDays`, `limit`, `cursor` |
 | `GET /subscribers/summary` | `{ total, pending, active, expired, disabled, online, expiringIn3Days }` |
 | `GET /subscribers/:id` | one subscriber with `recentSessions` (10) and `renewals` (10) |
-| `PATCH /subscribers/:id` | `fullName`, `phone`, `address`, `notes`, `staticIp`, `boundMac` (null clears), `planId` (admin; free; sessions are ended so the new limits apply) |
+| `PATCH /subscribers/:id` | `fullName`, `phone`, `address`, `notes`, `staticIp`, `boundMac` (null clears), `planId` (admin; free; sessions are ended so the new limits apply), `resellerId` (admin; a reseller, or `null` for the provider) |
+| `POST /subscribers/:id/expiry` | admin: `{ "expiresAt": "2026-12-31T00:00:00Z" }` sets the end of the paid period by hand, free. Past: expires now. Future: open until then (a never-paid account is opened). 409 `SUBSCRIBER_DISABLED` if disabled |
+| `POST /subscribers/bulk` | one action over many subscribers, see below |
 | `POST /subscribers/:id/renew` | buy more time |
 | `POST /subscribers/:id/password` | `{ "password"? }` → a new one, shown only in this response |
 | `POST /subscribers/:id/disconnect` | end the online sessions → `{ queued }` |
@@ -65,6 +67,35 @@ admin (the whole tenant; direct sales). Locking, deleting and changing a plan wi
 - Errors: 402 `WALLET_INSUFFICIENT`, 400 `TENDER_TOO_LOW`, 409 `SUBSCRIBER_DISABLED`, 409 `IDEMPOTENCY_KEY_REUSED`. A retry returns the same result with `"replayed": true`.
 - The ledger row is `SUBSCRIPTION` (`GET /transactions?type=SUBSCRIPTION`), linked to the subscriber and the cashier's open shift, so shifts count it.
   There is no refund for a renewal yet.
+
+## Bulk actions: `POST /subscribers/bulk`
+
+```json
+{ "action": "renew", "ids": ["…", "…"], "periods": 1 }
+{ "action": "disable", "filter": { "status": "EXPIRED", "q": "ali" } }
+```
+Select with **`ids`** (1-500) or with **`filter`** (the list's `status`, `service`, `planId`, `resellerId`, `q`, `online`, `expiringInDays`; at most 500
+match, else 400): exactly one of them. Super admins add `tenantId`.
+
+| `action` | extra fields | who |
+|---|---|---|
+| `renew` | `periods` (default 1), `planId` | seller; needs `Idempotency-Key` |
+| `disconnect` | | seller |
+| `disable`, `enable`, `delete` | | admin |
+| `changePlan` | `planId` | admin |
+| `assignReseller` | `resellerId` (`null` = the provider) | admin |
+| `setExpiry` | `expiresAt` | admin |
+
+A reseller using an admin action gets 403 for the whole request. Otherwise every subscriber is its own transaction, so one failure never undoes or blocks the others:
+```json
+{ "action": "renew", "requested": 3, "succeeded": 2, "failed": 1,
+  "results": [ { "id": "…", "username": "ali", "ok": true },
+               { "id": "…", "username": "omar", "ok": false, "code": "WALLET_INSUFFICIENT", "message": "Insufficient balance" },
+               { "id": "…", "username": null, "ok": false, "code": "NOT_FOUND", "message": "Subscriber not found" } ] }
+```
+Results are in the order of `ids`. `code` is the same code the single endpoint would give (`SUBSCRIBER_DISABLED`, `SUBSCRIBER_ONLINE`, `WALLET_INSUFFICIENT`, …); another
+tenant's or another reseller's subscriber is `NOT_FOUND`. **Retrying a renewal with the same `Idempotency-Key` is safe**: those already renewed are not charged again,
+and the ones that failed are tried again.
 
 ## Notes for the router
 

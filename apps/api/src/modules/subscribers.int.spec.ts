@@ -268,4 +268,139 @@ describe.skipIf(!TEST_DB_URL)('subscriber accounts', () => {
       expect(sessions[0].planCode).toBe('HOME');
     });
   });
+
+  describe('setting the end date by hand', () => {
+    it('opens a never-paid account, closes one in the past, and refuses a disabled one', async () => {
+      const pending = (await create(adminA.token, { activate: false }, null)).body.subscriber;
+      const future = new Date(Date.now() + 10 * 86_400_000).toISOString();
+      const opened = await t.call('POST', `/subscribers/${pending.id}/expiry`, { token: adminA.token, body: { expiresAt: future } });
+      expect(opened.body).toMatchObject({ status: 'ACTIVE', daysLeft: 10 });
+      expect((await login(pending.username)).check.find((r) => r.attribute === 'Auth-Type')).toBeUndefined();
+      expect(await t.db.transaction.count({ where: { subscriberId: pending.id } })).toBe(0); // free
+      const closed = await t.call('POST', `/subscribers/${pending.id}/expiry`, { token: adminA.token, body: { expiresAt: new Date(Date.now() - 1000).toISOString() } });
+      expect(closed.body.status).toBe('EXPIRED');
+      expect((await login(pending.username)).check.find((r) => r.attribute === 'Auth-Type')?.value).toBe('Reject');
+      await t.call('POST', `/subscribers/${pending.id}/disable`, { token: adminA.token });
+      expect((await t.call('POST', `/subscribers/${pending.id}/expiry`, { token: adminA.token, body: { expiresAt: future } })).body.code).toBe('SUBSCRIBER_DISABLED');
+      expect((await t.call('POST', `/subscribers/${pending.id}/expiry`, { token: adminA.token, body: { expiresAt: 'soon' } })).status).toBe(400);
+    });
+    it('is for admins only', async () => {
+      const r = await t.reseller({ tenantId: tenantA.id, balance: '50000' });
+      const mine = (await create(r.token)).body.subscriber;
+      expect((await t.call('POST', `/subscribers/${mine.id}/expiry`, { token: r.token, body: { expiresAt: new Date(Date.now() + 86_400_000).toISOString() } })).status).toBe(403);
+    });
+    it('hands a customer to a reseller and back', async () => {
+      const r = await t.reseller({ tenantId: tenantA.id, balance: '50000' });
+      const { id } = (await create(adminA.token)).body.subscriber;
+      expect((await t.call('PATCH', `/subscribers/${id}`, { token: adminA.token, body: { resellerId: r.id } })).body).toMatchObject({ resellerId: r.id });
+      expect((await t.call('GET', `/subscribers/${id}`, { token: r.token })).status).toBe(200);
+      expect((await t.call('PATCH', `/subscribers/${id}`, { token: adminA.token, body: { resellerId: null } })).body.resellerId).toBeNull();
+      expect((await t.call('GET', `/subscribers/${id}`, { token: r.token })).status).toBe(404);
+      expect((await t.call('PATCH', `/subscribers/${id}`, { token: adminA.token, body: { resellerId: (await t.reseller({ tenantId: tenantB.id })).id } })).status).toBe(404);
+      expect((await t.call('PATCH', `/subscribers/${id}`, { token: r.token, body: { resellerId: r.id } })).status).toBe(404);
+    });
+  });
+
+  describe('bulk actions', () => {
+    const bulk = (token: string, body: Record<string, unknown>, k?: string) => t.call('POST', '/subscribers/bulk', { token, headers: k ? { 'idempotency-key': k } : {}, body });
+    const make = async (n: number, o: Record<string, unknown> = {}) => {
+      const out: any[] = [];
+      for (let i = 0; i < n; i++) out.push((await create(adminA.token, o)).body.subscriber);
+      return out;
+    };
+
+    it('renews many, reports each, and a retry charges nothing more', async () => {
+      const subs = await make(3);
+      const ids = subs.map((s) => s.id);
+      const k = key();
+      const res = await bulk(adminA.token, { action: 'renew', ids, periods: 2 }, k);
+      expect(res.status).toBe(201);
+      expect(res.body).toMatchObject({ action: 'renew', requested: 3, succeeded: 3, failed: 0 });
+      expect(res.body.results.map((r: any) => r.username).sort((a: string, b: string) => a.localeCompare(b))).toEqual(subs.map((s) => s.username).sort((a: string, b: string) => a.localeCompare(b)));
+      for (const id of ids) expect(await t.db.transaction.count({ where: { subscriberId: id } })).toBe(2);
+      const again = await bulk(adminA.token, { action: 'renew', ids, periods: 2 }, k);
+      expect(again.body.succeeded).toBe(3);
+      for (const id of ids) expect(await t.db.transaction.count({ where: { subscriberId: id } })).toBe(2);
+      expect((await bulk(adminA.token, { action: 'renew', ids })).status).toBe(400); // no key
+    });
+    it('reports the ones that fail and does the rest', async () => {
+      const [a, b] = await make(2);
+      await t.call('POST', `/subscribers/${b.id}/disable`, { token: adminA.token });
+      const stranger = (await create(adminA.token)).body.subscriber;
+      const res = await bulk(adminB.token, { action: 'disable', ids: [stranger.id] });
+      expect(res.body).toMatchObject({ succeeded: 0, failed: 1 });
+      expect(res.body.results[0]).toMatchObject({ ok: false, code: 'NOT_FOUND' });
+      const mixed = await bulk(adminA.token, { action: 'renew', ids: [a.id, b.id, '00000000-0000-4000-8000-000000000000'] }, key());
+      expect(mixed.body).toMatchObject({ requested: 3, succeeded: 1, failed: 2 });
+      expect(mixed.body.results.find((r: any) => r.id === b.id)).toMatchObject({ ok: false, code: 'SUBSCRIBER_DISABLED' });
+      expect(mixed.body.results[2]).toMatchObject({ ok: false, code: 'NOT_FOUND' });
+    });
+    it('a reseller\'s wallet runs out part-way: the rest fail with 402 and nothing is half done', async () => {
+      const r = await t.reseller({ tenantId: tenantA.id, balance: '2500', creditLimit: '0' });
+      const subs: any[] = [];
+      for (let i = 0; i < 3; i++) subs.push((await create(r.token)).body.subscriber); // 3 x 1000 > 2500: the third creation fails
+      const made = subs.filter((s) => s);
+      expect(made.length).toBe(2);
+      const res = await bulk(r.token, { action: 'renew', ids: made.map((s) => s.id) }, key()); // 500 left: both fail
+      expect(res.body).toMatchObject({ succeeded: 0, failed: 2 });
+      expect(res.body.results[0].code).toBe('WALLET_INSUFFICIENT');
+    });
+    it('disables and enables, changes plan, moves to a reseller, sets the date and disconnects', async () => {
+      const subs = await make(2);
+      const ids = subs.map((s) => s.id);
+      expect((await bulk(adminA.token, { action: 'disable', ids })).body.succeeded).toBe(2);
+      expect((await t.db.subscriber.findMany({ where: { id: { in: ids } } })).every((s) => s.status === 'DISABLED')).toBe(true);
+      expect((await bulk(adminA.token, { action: 'enable', ids })).body.succeeded).toBe(2);
+      expect((await bulk(adminA.token, { action: 'changePlan', ids, planId: plan2.id })).body.succeeded).toBe(2);
+      expect((await login(subs[0].username)).groups.map((g) => g.groupname)).toEqual([plan2.radiusGroup]);
+      const r = await t.reseller({ tenantId: tenantA.id });
+      expect((await bulk(adminA.token, { action: 'assignReseller', ids, resellerId: r.id })).body.succeeded).toBe(2);
+      expect((await t.db.subscriber.findMany({ where: { id: { in: ids } } })).every((s) => s.resellerId === r.id)).toBe(true);
+      const date = new Date(Date.now() + 5 * 86_400_000).toISOString();
+      expect((await bulk(adminA.token, { action: 'setExpiry', ids, expiresAt: date })).body.succeeded).toBe(2);
+      expect((await t.db.subscriber.findUniqueOrThrow({ where: { id: ids[0] } })).expiresAt?.toISOString()).toBe(date);
+      expect((await bulk(adminA.token, { action: 'disconnect', ids })).body.succeeded).toBe(2);
+    });
+    it('deletes many, but not one that is online', async () => {
+      const dev = await t.call('POST', '/nas', { token: adminA.token, body: { shortname: 'R4', tunnelIp: '10.200.9.5', wgPublicKey: `${'E'.repeat(43)}=` } });
+      const [gone, busy] = await make(2);
+      await accounting(busy.username, dev.body.tunnelIp);
+      const res = await bulk(adminA.token, { action: 'delete', ids: [gone.id, busy.id] });
+      expect(res.body).toMatchObject({ succeeded: 1, failed: 1 });
+      expect(res.body.results.find((r: any) => r.id === busy.id).code).toBe('SUBSCRIBER_ONLINE');
+      expect(await t.db.subscriber.count({ where: { id: gone.id } })).toBe(0);
+    });
+    it('selects by the list filters, and refuses more than 500', async () => {
+      const tag = `bf${Date.now() % 100000}`;
+      const subs = [];
+      for (let i = 0; i < 3; i++) subs.push((await create(adminA.token, { username: `${tag}-${i}` })).body.subscriber);
+      const res = await bulk(adminA.token, { action: 'disable', filter: { q: tag, status: 'ACTIVE' } });
+      expect(res.body).toMatchObject({ requested: 3, succeeded: 3 });
+      expect((await bulk(adminA.token, { action: 'disable', filter: { q: tag, status: 'ACTIVE' } })).body.requested).toBe(0); // none left
+      expect((await bulk(adminA.token, { action: 'enable', filter: { q: tag } })).body.succeeded).toBe(3);
+      for (const s of subs) expect((await t.db.subscriber.findUniqueOrThrow({ where: { id: s.id } })).status).toBe('ACTIVE');
+    });
+    it('validates the request', async () => {
+      const id = '00000000-0000-4000-8000-000000000000';
+      expect((await bulk(adminA.token, { action: 'disable' })).status).toBe(400); // neither ids nor filter
+      expect((await bulk(adminA.token, { action: 'disable', ids: [id], filter: {} })).status).toBe(400); // both
+      expect((await bulk(adminA.token, { action: 'changePlan', ids: [id] })).status).toBe(400);
+      expect((await bulk(adminA.token, { action: 'setExpiry', ids: [id] })).status).toBe(400);
+      expect((await bulk(adminA.token, { action: 'assignReseller', ids: [id] })).status).toBe(400);
+      expect((await bulk(adminA.token, { action: 'explode', ids: [id] })).status).toBe(400);
+      expect((await bulk(adminA.token, { action: 'disable', ids: [] })).status).toBe(400);
+      expect((await bulk(adminA.token, { action: 'disable', ids: Array.from({ length: 501 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`) })).status).toBe(400);
+    });
+    it('lets a reseller renew and disconnect their own, and nothing else', async () => {
+      const r = await t.reseller({ tenantId: tenantA.id, balance: '50000' });
+      const mine = (await create(r.token)).body.subscriber;
+      const other = (await create(adminA.token)).body.subscriber;
+      const res = await bulk(r.token, { action: 'renew', ids: [mine.id, other.id] }, key());
+      expect(res.body).toMatchObject({ succeeded: 1, failed: 1 });
+      expect(res.body.results.find((x: any) => x.id === other.id).code).toBe('NOT_FOUND');
+      expect((await bulk(r.token, { action: 'disconnect', ids: [mine.id] })).body.succeeded).toBe(1);
+      for (const action of ['disable', 'enable', 'delete']) expect((await bulk(r.token, { action, ids: [mine.id] })).status).toBe(403);
+      expect((await bulk(r.token, { action: 'changePlan', ids: [mine.id], planId: plan2.id })).status).toBe(403);
+    });
+  });
 });

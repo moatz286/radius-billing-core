@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import { BadRequestException, ForbiddenException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService, Prisma, type Plan, type Subscriber } from '@app/database';
 import { blockVouchers, deprovisionVouchers, enqueueDisconnects, provisionSubscriber, resetUsage, setExpiration, setMac, setStaticIp, setSubscriberGroup, setSubscriberPassword, unblockVouchers } from '@app/radius';
 import { CodedHttpException, ErrorCode, conflict } from '../../common/api-error.js';
@@ -11,7 +11,7 @@ import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { PlansService } from '../plans/plans.service.js';
 import { InsufficientFundsException } from '../wallet/wallet.service.js';
-import type { CreateSubscriber, ListSubscribers, PasswordBody, Renew, SummarySubscribers, UpdateSubscriber } from './subscribers.schemas.js';
+import { BULK_MAX, type Bulk, type CreateSubscriber, type ListSubscribers, type PasswordBody, type Renew, type SetExpiry, type SummarySubscribers, type UpdateSubscriber } from './subscribers.schemas.js';
 
 const DAY_MS = 86_400_000;
 const ONLINE_WINDOW = "interval '2 hours'";
@@ -253,7 +253,8 @@ export class SubscribersService {
     return where;
   }
 
-  async list(user: AuthUser, q: ListSubscribers) {
+  /** What the list's filters select (shared with the bulk actions). */
+  private async filtersFor(user: AuthUser, q: Omit<ListSubscribers, 'limit' | 'cursor'>): Promise<Prisma.SubscriberWhereInput> {
     const where = this.visible(user, q.tenantId);
     if (q.status) where.status = q.status;
     if (q.service) where.service = q.service;
@@ -274,6 +275,11 @@ export class SubscribersService {
       const names = await this.onlineUsernames(where);
       where.username = q.online ? { in: names } : { notIn: names };
     }
+    return where;
+  }
+
+  async list(user: AuthUser, q: ListSubscribers) {
+    const where = await this.filtersFor(user, q);
     const rows = await this.db.subscriber.findMany({
       where,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -334,8 +340,12 @@ export class SubscribersService {
       plan = await this.plans.find(user, c.planId);
       if (plan.tenantId !== sub.tenantId) throw new NotFoundException('Plan not found');
     }
-    const { fullName, phone, address, notes, staticIp, boundMac } = c;
-    const data: Prisma.SubscriberUncheckedUpdateInput = { fullName, phone, address, notes, staticIp };
+    const { fullName, phone, address, notes, staticIp, boundMac, resellerId } = c;
+    if (resellerId !== undefined) {
+      if (user.role === 'RESELLER') throw new ForbiddenException('Only an admin hands a customer to another reseller');
+      if (resellerId && !(await this.db.reseller.findFirst({ where: { id: resellerId, tenantId: sub.tenantId, isActive: true } }))) throw new NotFoundException('Reseller not found');
+    }
+    const data: Prisma.SubscriberUncheckedUpdateInput = { fullName, phone, address, notes, staticIp, resellerId };
     if (boundMac !== undefined) data.boundMac = boundMac === null ? null : normalizeMac(boundMac);
     if (plan) data.planId = plan.id;
     const updated = await this.db.$transaction(async (tx) => {
@@ -409,6 +419,80 @@ export class SubscribersService {
       await this.audit.record({ tenantId: sub.tenantId, actor: user.id, action: 'subscriber.delete', entity: 'Subscriber', entityId: id, meta: { username: sub.username } }, tx);
     });
     return { deleted: true };
+  }
+
+  /**
+   * Sets the end of the paid period by hand, free of charge (a correction, a gift, a migration from another system).
+   * Past: the account expires now. Future: it is open until then, including a never-paid one.
+   */
+  async setExpiry(user: AuthUser, id: string, input: SetExpiry) {
+    const sub = await this.find(user, id);
+    if (sub.status === 'DISABLED') throw conflict(ErrorCode.SUBSCRIBER_DISABLED, 'This subscriber is disabled; enable it first');
+    const open = input.expiresAt > new Date();
+    const updated = await this.db.$transaction(async (tx) => {
+      const row = await tx.subscriber.update({ where: { id }, data: { expiresAt: input.expiresAt, status: open ? 'ACTIVE' : 'EXPIRED', activatedAt: sub.activatedAt ?? (open ? new Date() : null) } });
+      await setExpiration(tx, [sub.username], input.expiresAt);
+      if (open) await unblockVouchers(tx, [sub.username]);
+      else {
+        await blockVouchers(tx, [sub.username]);
+        await enqueueDisconnects(tx, [sub.username], 'subscription-expired', user.id);
+      }
+      await this.audit.record({ tenantId: sub.tenantId, actor: user.id, action: 'subscriber.set-expiry', entity: 'Subscriber', entityId: id, meta: { from: sub.expiresAt?.toISOString() ?? null, to: input.expiresAt.toISOString() } }, tx);
+      return row;
+    });
+    return this.present(updated, this.db);
+  }
+
+  // ---- bulk ----------------------------------------------------------------------------------------------------
+
+  /**
+   * One action over many subscribers, each in its own transaction: a failure (insufficient wallet, a disabled account, a
+   * subscriber that is not yours) is reported for that one and the rest go ahead. Safe to repeat: a renewal uses
+   * the same Idempotency-Key for every subscriber, which is already unique per subscriber, so a retry never charges twice.
+   */
+  async bulk(user: AuthUser, input: Bulk, key: string | undefined) {
+    const adminOnly = input.action !== 'renew' && input.action !== 'disconnect';
+    if (adminOnly && user.role === 'RESELLER') throw new ForbiddenException('Only an admin does this to many subscribers');
+    const idempotencyKey = input.action === 'renew' ? requireKey(key) : '';
+    let ids = input.ids;
+    if (!ids) {
+      const where = await this.filtersFor(user, { ...input.filter!, tenantId: input.tenantId });
+      const found = await this.db.subscriber.findMany({ where, select: { id: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: BULK_MAX + 1 });
+      if (found.length > BULK_MAX) throw new BadRequestException(`The filter selects more than ${BULK_MAX} subscribers; narrow it`);
+      ids = found.map((f) => f.id);
+    }
+    ids = [...new Set(ids)];
+    const known = new Map((await this.db.subscriber.findMany({ where: { id: { in: ids }, ...this.visible(user, input.tenantId) }, select: { id: true, username: true } })).map((r) => [r.id, r.username]));
+
+    const one = async (id: string): Promise<unknown> => {
+      switch (input.action) {
+        case 'renew': return this.renew(user, id, { periods: input.periods ?? 1, planId: input.planId }, idempotencyKey);
+        case 'disconnect': return this.disconnect(user, id);
+        case 'disable': return this.disable(user, id);
+        case 'enable': return this.enable(user, id);
+        case 'changePlan': return this.update(user, id, { planId: input.planId });
+        case 'assignReseller': return this.update(user, id, { resellerId: input.resellerId ?? null });
+        case 'setExpiry': return this.setExpiry(user, id, { expiresAt: input.expiresAt! });
+        case 'delete': return this.remove(user, id);
+      }
+    };
+    const results: { id: string; username: string | null; ok: boolean; code?: string; message?: string }[] = [];
+    for (const id of ids) {
+      if (!known.has(id)) {
+        results.push({ id, username: null, ok: false, code: 'NOT_FOUND', message: 'Subscriber not found' });
+        continue;
+      }
+      try {
+        await one(id);
+        results.push({ id, username: known.get(id)!, ok: true });
+      } catch (e) {
+        if (!(e instanceof HttpException)) throw e; // a bug or an outage must not hide in a list of "failures"
+        const r = e.getResponse() as { code?: string; message?: string | string[] };
+        results.push({ id, username: known.get(id)!, ok: false, code: r.code ?? HttpStatus[e.getStatus()] ?? 'ERROR', message: Array.isArray(r.message) ? r.message.join('; ') : (r.message ?? e.message) });
+      }
+    }
+    const succeeded = results.filter((r) => r.ok).length;
+    return { action: input.action, requested: ids.length, succeeded, failed: ids.length - succeeded, results };
   }
 
   // ---- helpers -----------------------------------------------------------------------------------------------
