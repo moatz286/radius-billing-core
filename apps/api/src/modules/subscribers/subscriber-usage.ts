@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { DatabaseService, Prisma } from '@app/database';
 import { AccessPolicy } from '../../common/access.policy.js';
 import { CSV_BOM, csvRow } from '../../common/csv.js';
-import { formatKhartoum, khartoumDayEnd, khartoumDayStart, khartoumToday } from '../../common/khartoum.js';
+import { formatKhartoum, khartoumDayEnd, khartoumDayStart } from '../../common/khartoum.js';
 import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { rangeSchema, resolveRange } from '../reports/reports.service.js';
