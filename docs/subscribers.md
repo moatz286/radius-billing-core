@@ -132,6 +132,7 @@ match, else 400): exactly one of them. Super admins add `tenantId`.
 | `addBalance` | `amount`, `note` | seller; needs `Idempotency-Key` |
 | `addDebt` | `amount`, `note` | admin; needs `Idempotency-Key` |
 | `setAutoRenew` | `enabled` (true/false) | seller (their own) |
+| `assignGroup` | `groupId` (`null` = no group) | seller (their own) |
 
 A reseller using an admin action gets 403 for the whole request. Otherwise every subscriber is its own transaction, so one failure never undoes or blocks the others:
 ```json
@@ -143,6 +144,19 @@ A reseller using an admin action gets 403 for the whole request. Otherwise every
 Results are in the order of `ids`. `code` is the same code the single endpoint would give (`SUBSCRIBER_DISABLED`, `SUBSCRIBER_ONLINE`, `WALLET_INSUFFICIENT`, …); another
 tenant's or another reseller's subscriber is `NOT_FOUND`. **Retrying a renewal with the same `Idempotency-Key` is safe**: those already renewed are not charged again,
 and the ones that failed are tried again.
+
+## Groups
+
+A provider's own labels for sets of subscribers (a neighbourhood, a tower, a school) to filter by and to act on in bulk. A subscriber is in at most one group.
+
+| Endpoint | Who | |
+|---|---|---|
+| `GET /subscriber-groups` | seller | every group with `subscribers` (a reseller sees the count of their own customers) |
+| `POST /subscriber-groups` `{ name, notes? }` | admin | 409 if the name is taken |
+| `PATCH /subscriber-groups/:id` `{ name?, notes? }` | admin | |
+| `DELETE /subscriber-groups/:id` | admin | its subscribers stay, with no group; returns `{ deleted, released }` |
+
+Set `groupId` on `POST /subscribers`, `PATCH /subscribers/:id` (`null` removes it) or with the bulk action `assignGroup`. Subscribers carry `groupId` and `groupName`; the list filters with `?groupId=` or `?ungrouped=true`, and a bulk `filter` takes the same, so "renew everyone in North tower" is one call.
 
 ## Auto-renew
 

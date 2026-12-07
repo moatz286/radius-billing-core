@@ -28,6 +28,7 @@ interface Live {
 interface Names {
   plans: Map<string, { code: string; name: string; dataMiB: bigint | null; uptimeSeconds: number | null }>;
   resellers: Map<string, string>;
+  groups: Map<string, string>;
   live: Map<string, Live>;
 }
 
@@ -59,6 +60,8 @@ export function presentSubscriber(s: Subscriber, names?: Names, now = new Date()
     planCode: names?.plans.get(s.planId)?.code ?? null,
     planName: names?.plans.get(s.planId)?.name ?? null,
     resellerId: s.resellerId,
+    groupId: s.groupId,
+    groupName: s.groupId ? (names?.groups.get(s.groupId) ?? null) : null,
     resellerName: s.resellerId ? (names?.resellers.get(s.resellerId) ?? null) : null,
     staticIp: s.staticIp,
     boundMac: s.boundMac,
@@ -107,6 +110,8 @@ export class SubscribersService {
     if (plan.tenantId !== tenantId) throw new NotFoundException('Plan not found');
     if (own && input.resellerId && input.resellerId !== own) throw new ForbiddenException('A reseller adds only their own subscribers');
     const resellerId = own ?? input.resellerId ?? null;
+    const groupId = input.groupId ?? null;
+    if (groupId) await this.groupOf(tenantId, groupId);
     if (resellerId && !(await this.db.reseller.findFirst({ where: { id: resellerId, tenantId, isActive: true } }))) throw new NotFoundException('Reseller not found');
 
     const idempotencyKey = input.activate ? `subscription:create:${own ?? user.id}:${requireKey(key)}` : null;
@@ -123,7 +128,7 @@ export class SubscribersService {
         const sub = await tx.subscriber.create({
           data: {
             tenantId, resellerId, planId: plan.id, username, fullName: input.fullName, phone: input.phone ?? null, address: input.address ?? null,
-            notes: input.notes ?? null, service: input.service, autoRenew: input.autoRenew, staticIp: input.staticIp ?? null, boundMac: input.boundMac ? normalizeMac(input.boundMac) : null,
+            notes: input.notes ?? null, service: input.service, autoRenew: input.autoRenew, groupId, staticIp: input.staticIp ?? null, boundMac: input.boundMac ? normalizeMac(input.boundMac) : null,
           },
         });
         await provisionSubscriber(tx, { username, password, radiusGroup: plan.radiusGroup, staticIp: sub.staticIp, mac: sub.boundMac });
@@ -327,6 +332,8 @@ export class SubscribersService {
         { phone: { contains: q.q } },
       ];
     }
+    if (q.groupId) where.groupId = q.groupId;
+    if (q.ungrouped) where.groupId = null;
     if (q.autoRenew !== undefined) where.autoRenew = q.autoRenew;
     if (q.debtors !== undefined) where.balance = q.debtors ? { lt: 0 } : { gte: 0 };
     if (q.expiringInDays) {
@@ -410,6 +417,8 @@ export class SubscribersService {
       if (resellerId && !(await this.db.reseller.findFirst({ where: { id: resellerId, tenantId: sub.tenantId, isActive: true } }))) throw new NotFoundException('Reseller not found');
     }
     const data: Prisma.SubscriberUncheckedUpdateInput = { fullName, phone, address, notes, staticIp, resellerId };
+    if (c.groupId) await this.groupOf(sub.tenantId, c.groupId);
+    if (c.groupId !== undefined) data.groupId = c.groupId;
     if (c.autoRenew !== undefined) {
       Object.assign(data, { autoRenew: c.autoRenew, autoRenewError: null, autoRenewFailedAt: null }); // a fresh start either way
     }
@@ -685,7 +694,7 @@ export class SubscribersService {
    * the same Idempotency-Key for every subscriber, which is already unique per subscriber, so a retry never charges twice.
    */
   async bulk(user: AuthUser, input: Bulk, key: string | undefined) {
-    const adminOnly = !['renew', 'disconnect', 'addBalance', 'setAutoRenew'].includes(input.action);
+    const adminOnly = !['renew', 'disconnect', 'addBalance', 'setAutoRenew', 'assignGroup'].includes(input.action);
     if (adminOnly && user.role === 'RESELLER') throw new ForbiddenException('Only an admin does this to many subscribers');
     const idempotencyKey = ['renew', 'addBalance', 'addDebt'].includes(input.action) ? requireKey(key) : '';
     let ids = input.ids;
@@ -703,6 +712,7 @@ export class SubscribersService {
         case 'renew': return this.renew(user, id, { periods: input.periods ?? 1, planId: input.planId, payWith: input.payWith, allowDebt: input.allowDebt ?? false }, idempotencyKey);
         case 'addBalance': return this.addBalance(user, id, { amount: input.amount!, note: input.note, method: input.method ?? 'CASH' }, idempotencyKey);
         case 'addDebt': return this.addDebt(user, id, { amount: input.amount!, note: input.note, method: 'CASH' }, idempotencyKey);
+        case 'assignGroup': return this.update(user, id, { groupId: input.groupId ?? null });
         case 'setAutoRenew': return this.update(user, id, { autoRenew: input.enabled! });
         case 'disconnect': return this.disconnect(user, id);
         case 'disable': return this.disable(user, id);
@@ -734,25 +744,31 @@ export class SubscribersService {
 
   // ---- helpers -----------------------------------------------------------------------------------------------
 
+  private async groupOf(tenantId: string, groupId: string) {
+    if (!(await this.db.subscriberGroup.findFirst({ where: { id: groupId, tenantId }, select: { id: true } }))) throw new NotFoundException('Group not found');
+  }
+
   async find(user: AuthUser, id: string): Promise<Subscriber> {
     const sub = await this.db.subscriber.findFirst({ where: { id, ...this.visible(user) } });
     if (!sub) throw new NotFoundException('Subscriber not found');
     return sub;
   }
 
-  private present(s: Subscriber, db: Pick<Prisma.TransactionClient, '$queryRaw' | 'plan' | 'reseller'>) {
+  private present(s: Subscriber, db: Pick<Prisma.TransactionClient, '$queryRaw' | 'plan' | 'reseller' | 'subscriberGroup'>) {
     return this.namesFor([s], db).then((n) => presentSubscriber(s, n));
   }
 
-  private async namesFor(rows: Subscriber[], db: Pick<Prisma.TransactionClient, '$queryRaw' | 'plan' | 'reseller'>): Promise<Names> {
+  private async namesFor(rows: Subscriber[], db: Pick<Prisma.TransactionClient, '$queryRaw' | 'plan' | 'reseller' | 'subscriberGroup'>): Promise<Names> {
     const planIds = [...new Set(rows.map((r) => r.planId))];
     const resellerIds = [...new Set(rows.flatMap((r) => (r.resellerId ? [r.resellerId] : [])))];
-    const [plans, resellers, live] = await Promise.all([
+    const groupIds = [...new Set(rows.flatMap((r) => (r.groupId ? [r.groupId] : [])))];
+    const [plans, resellers, groups, live] = await Promise.all([
       db.plan.findMany({ where: { id: { in: planIds } }, select: { id: true, code: true, name: true, dataMiB: true, uptimeSeconds: true } }),
       db.reseller.findMany({ where: { id: { in: resellerIds } }, select: { id: true, name: true } }),
+      db.subscriberGroup.findMany({ where: { id: { in: groupIds } }, select: { id: true, name: true } }),
       this.liveFor(rows.map((r) => r.username), db),
     ]);
-    return { plans: new Map(plans.map((p) => [p.id, p])), resellers: new Map(resellers.map((r) => [r.id, r.name])), live: new Map(live.map((l) => [l.username, l])) };
+    return { plans: new Map(plans.map((p) => [p.id, p])), resellers: new Map(resellers.map((r) => [r.id, r.name])), groups: new Map(groups.map((g) => [g.id, g.name])), live: new Map(live.map((l) => [l.username, l])) };
   }
 
   private liveFor(usernames: string[], db: Pick<Prisma.TransactionClient, '$queryRaw'>) {
