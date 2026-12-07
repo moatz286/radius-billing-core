@@ -26,7 +26,7 @@ interface Activity {
 const latest = (a: Date | null, b: Date | null) => (a && b ? (a > b ? a : b) : (a ?? b));
 
 /** A device as the API returns it. Neither the RADIUS secret nor the router password is ever included. */
-export function presentNas(n: NasDevice, live?: { health: Health } & Activity) {
+export function presentNas(n: NasDevice, live?: { health: Health } & Activity, groupName: string | null = null) {
   return {
     id: n.id,
     tenantId: n.tenantId,
@@ -40,6 +40,11 @@ export function presentNas(n: NasDevice, live?: { health: Health } & Activity) {
     // The later of the last good probe and the last accounting packet, so a router with no API login still has one.
     lastSeenAt: latest(n.lastSeenAt, live?.lastAccountingAt ?? null),
     isActive: n.isActive,
+    groupId: n.groupId,
+    groupName: n.groupId ? groupName : null,
+    latitude: n.latitude,
+    longitude: n.longitude,
+    address: n.address,
     ...(live && {
       health: live.health,
       lastAccountingAt: live.lastAccountingAt,
@@ -65,6 +70,7 @@ export class NasService {
   async create(user: AuthUser, input: CreateNas) {
     const tenantId = tenantScope(user, input.tenantId);
     const apiPassEnc = input.apiPassword ? this.encrypt(input.apiPassword) : null;
+    if (input.groupId) await this.groupOf(tenantId, input.groupId);
     const secret = newRadiusSecret();
     try {
       return await this.db.$transaction(async (tx) => {
@@ -80,11 +86,15 @@ export class NasService {
             apiUser: input.apiUser ?? null,
             apiPassEnc,
             apiPort: input.apiPort,
+            groupId: input.groupId ?? null,
+            latitude: input.latitude ?? null,
+            longitude: input.longitude ?? null,
+            address: input.address ?? null,
           },
         });
         await this.audit.record({ tenantId, actor: user.id, action: 'nas.create', entity: 'NasDevice', entityId: String(nas.id), meta: { tunnelIp: nas.tunnelIp, shortname: nas.shortname } }, tx);
         const { script, missing } = routerScript(nas, provisionSettings(), secret);
-        return { ...presentNas(nas, (await this.activity([nas])).get(nas.id)!), radiusSecret: secret, routerosScript: script, missingSettings: missing, note: 'FreeRADIUS reads devices when it starts or reloads; the secret is shown only now.' };
+        return { ...presentNas(nas, (await this.activity([nas])).get(nas.id)!, await this.groupName(nas)), radiusSecret: secret, routerosScript: script, missingSettings: missing, note: 'FreeRADIUS reads devices when it starts or reloads; the secret is shown only now.' };
       });
     } catch (e) {
       if (isUniqueViolation(e, 'wgPublicKey')) throw new ConflictException('This WireGuard key is already registered');
@@ -95,6 +105,8 @@ export class NasService {
 
   async list(user: AuthUser, q: ListNas) {
     const where: Prisma.NasDeviceWhereInput = user.role === 'SUPER_ADMIN' && !q.tenantId ? {} : { tenantId: tenantScope(user, q.tenantId) };
+    if (q.groupId) where.groupId = q.groupId;
+    if (q.ungrouped) where.groupId = null;
     if (q.q) {
       where.OR = [
         { shortname: { contains: q.q, mode: 'insensitive' } },
@@ -104,7 +116,33 @@ export class NasService {
     }
     const rows = await this.db.nasDevice.findMany({ where, orderBy: [{ shortname: 'asc' }, { id: 'asc' }] });
     const live = await this.activity(rows);
-    return rows.filter((n) => !q.status || live.get(n.id)!.health.status === q.status).map((n) => presentNas(n, live.get(n.id)!));
+    const names = await this.groupNames(rows);
+    return rows.filter((n) => !q.status || live.get(n.id)!.health.status === q.status).map((n) => presentNas(n, live.get(n.id)!, n.groupId ? (names.get(n.groupId) ?? null) : null));
+  }
+
+  /** The devices that have a place on the map, with what a marker needs: where, how it is, and how busy. */
+  async map(user: AuthUser, q: ListNas) {
+    const all = await this.list(user, q);
+    const placed = all.filter((d) => d.latitude !== null && d.longitude !== null);
+    return {
+      devices: placed.map((d) => ({ id: d.id, shortname: d.shortname, latitude: d.latitude, longitude: d.longitude, address: d.address, groupId: d.groupId, groupName: d.groupName, isActive: d.isActive, health: d.health, openSessions: d.openSessions })),
+      /** Devices with no coordinates yet, so the screen can say how many are missing. */
+      unplaced: all.length - placed.length,
+    };
+  }
+
+  private async groupNames(rows: NasDevice[]): Promise<Map<string, string>> {
+    const ids = [...new Set(rows.flatMap((r) => (r.groupId ? [r.groupId] : [])))];
+    const groups = ids.length ? await this.db.nasGroup.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } }) : [];
+    return new Map(groups.map((g) => [g.id, g.name]));
+  }
+
+  private async groupName(nas: NasDevice): Promise<string | null> {
+    return nas.groupId ? ((await this.groupNames([nas])).get(nas.groupId) ?? null) : null;
+  }
+
+  private async groupOf(tenantId: string, groupId: string) {
+    if (!(await this.db.nasGroup.findFirst({ where: { id: groupId, tenantId }, select: { id: true } }))) throw new NotFoundException('Group not found');
   }
 
   /** How many devices are in each health state, and how many sessions are open across them. */
@@ -139,7 +177,7 @@ export class NasService {
 
   async get(user: AuthUser, id: number) {
     const nas = await this.find(user, id);
-    return presentNas(nas, (await this.activity([nas])).get(nas.id)!);
+    return presentNas(nas, (await this.activity([nas])).get(nas.id)!, await this.groupName(nas));
   }
 
   /** The set-up script for a device. The RADIUS secret is not in it (it is shown once, when made or rotated). */
@@ -189,7 +227,8 @@ export class NasService {
   async update(user: AuthUser, id: number, changes: UpdateNas) {
     const existing = await this.find(user, id);
     const { apiPassword, ...rest } = changes;
-    const data: Prisma.NasDeviceUpdateInput = { ...rest };
+    if (rest.groupId) await this.groupOf(existing.tenantId, rest.groupId);
+    const data: Prisma.NasDeviceUncheckedUpdateInput = { ...rest };
     if (apiPassword !== undefined) data.apiPassEnc = apiPassword === null ? null : this.encrypt(apiPassword);
     try {
       const nas = await this.db.$transaction(async (tx) => {
@@ -197,7 +236,7 @@ export class NasService {
         await this.audit.record({ tenantId: existing.tenantId, actor: user.id, action: 'nas.update', entity: 'NasDevice', entityId: String(id), meta: { changed: Object.keys(changes) } }, tx);
         return updated;
       });
-      return presentNas(nas, (await this.activity([nas])).get(nas.id)!);
+      return presentNas(nas, (await this.activity([nas])).get(nas.id)!, await this.groupName(nas));
     } catch (e) {
       if (isUniqueViolation(e)) throw new ConflictException('This WireGuard key is already registered');
       throw e;

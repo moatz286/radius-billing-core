@@ -60,6 +60,22 @@ This is the only way to see a secret again: there is no endpoint that reads one.
 
 **`GET /nas/:id/provision`** → `{ "routerosScript", "missingSettings" }`, the script with `<RADIUS shared secret>` in place of the secret.
 
+## Groups and the map
+
+A device can have a **group** (a label of the provider's own: a district, a site, a mast) and a **place** on the map. All of it is the admin's.
+
+| Endpoint | |
+|---|---|
+| `GET /nas-groups` | every group with `devices`, the number in it |
+| `POST /nas-groups` `{ name, notes? }` | 409 if the name is taken |
+| `PATCH /nas-groups/:id` `{ name?, notes? }` | |
+| `DELETE /nas-groups/:id` | its devices stay, with no group; returns `{ deleted, released }` |
+| `GET /nas/map` | placed devices only (see below); takes the same filters as the list |
+
+`POST /nas` and `PATCH /nas/:id` take `groupId` (`null` removes it), `latitude` and `longitude` (both, or both `null` to take it off the map; degrees, -90..90 and -180..180) and `address` (free text). The device carries `groupId`, `groupName`, `latitude`, `longitude` and `address`; the list filters with `?groupId=` and `?ungrouped=true`, as well as `status` and `q`.
+
+`GET /nas/map` answers `{ devices: [ { id, shortname, latitude, longitude, address, groupId, groupName, isActive, health, openSessions } ], unplaced }`: what a marker needs (colour it by `health.status`, size or badge it by `openSessions`), and how many devices have no coordinates yet so the screen can nudge for them. `?status=offline&groupId=…` narrows the map like the list.
+
 ## Register a device
 
 `POST /nas` with the device's tunnel address and WireGuard public key. The response shows the RADIUS

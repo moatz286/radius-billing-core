@@ -25,6 +25,13 @@ export class NasController {
     return this.nas.list(user, query);
   }
 
+  /** Devices with coordinates, for the map. Takes the list's filters. */
+  @Can(AccessPolicy, 'tenantAdmin')
+  @Get('map')
+  map(@CurrentUser() user: AuthUser, @Query({ schema: listNasSchema }) query: ListNas) {
+    return this.nas.map(user, query);
+  }
+
   /** Counts per health state, for the header of the device screen. */
   @Can(AccessPolicy, 'tenantAdmin')
   @Get('summary')

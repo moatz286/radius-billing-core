@@ -149,8 +149,14 @@ model NasDevice {
   server        String?
   community     String?
   description   String?
+  // Where it stands: a label to group by, and a point on the map (both coordinates, or neither).
+  groupId       String?   @db.Uuid
+  latitude      Float?
+  longitude     Float?
+  address       String?
 
   @@index([tenantId])
+  @@index([tenantId, groupId])
   @@map("nas")
 }
 
@@ -667,4 +673,15 @@ model AddOn {
   createdAt    DateTime @default(now())
 
   @@unique([tenantId, code])
+}
+
+/// A provider's label for sets of devices (a district, a site, a mast), to filter by.
+model NasGroup {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  name      String
+  notes     String?
+  createdAt DateTime @default(now())
+
+  @@unique([tenantId, name])
 }
