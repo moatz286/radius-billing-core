@@ -36,6 +36,7 @@ admin (the whole tenant; direct sales). Locking, deleting and changing a plan wi
 | `GET /subscribers/:id/ledger` | the subscriber's own ledger, newest first: `{ balance, items, nextCursor }` |
 | `POST /subscribers/:id/usage` | admin: record consumption by hand, `{ "mode": "add"\|"set", "usedMiB"?, "usedSeconds"? }` + `Idempotency-Key` |
 | `POST /subscribers/:id/quota` | admin: grant extra for the rest of this period, `{ "extraMiB"?, "extraSeconds"? }` + `Idempotency-Key` |
+| `POST /subscribers/import` | admin: move customers in from a CSV, see "Import" |
 | `POST /subscribers/:id/charges/:transactionId/refund` | admin: take back a renewal, an activation or an add-on, see "Refunds" |
 | `POST /subscribers/:id/addons` | buy an add-on package (needs `Idempotency-Key`), see below |
 | `POST /subscribers/bulk` | one action over many subscribers, see below |
@@ -74,6 +75,17 @@ admin (the whole tenant; direct sales). Locking, deleting and changing a plan wi
 - Errors: 402 `WALLET_INSUFFICIENT`, 400 `TENDER_TOO_LOW`, 409 `SUBSCRIBER_DISABLED`, 409 `IDEMPOTENCY_KEY_REUSED`. A retry returns the same result with `"replayed": true`.
 - The ledger row is `SUBSCRIPTION` (`GET /transactions?type=SUBSCRIPTION`), linked to the subscriber and the cashier's open shift, so shifts count it.
   A renewal can be refunded, see "Refunds".
+
+## Import
+
+`POST /subscribers/import` (admin) moves customers in from another system. Body: `{ "csv": "<the file's text>", "planId"?, "resellerId"?, "createGroups"?: false, "dryRun"?: true }`.
+
+- **`dryRun` is on unless you turn it off**, so a first try only reports. Send `"dryRun": false` to write. Nothing is charged: balances and end dates are taken as they are.
+- The first line is the header; names are not case-sensitive and `_`, `-` and spaces are ignored. `username` and `name` (or `fullname`) are required. Optional: `password` (generated when empty, and returned once in the report), `plan` (a plan **code**; `planId` is the default for rows without one), `expires` (`2026-12-31` or `31/12/2026`, valid through the end of that day in Khartoum, or a full date and time), `balance` (a debt is negative, recorded as an opening entry in the customer's ledger), `group` (by name), `phone`, `address`, `notes`, `service` (`PPPOE` or `HOTSPOT`), `staticip`, `mac`. Other columns are listed in `ignoredColumns`. Commas, semicolons (Excel) or tabs are accepted, with a byte order mark.
+- A row with an end date in the future becomes `ACTIVE`, one in the past `EXPIRED`, one without a date `PENDING` (closed until paid).
+- At most 2000 rows and about 900 KB a time. Each row is its own transaction: a bad row never stops the others.
+- Reply: `{ dryRun, fileError, summary: { rows, ok, failed, newGroups, withBalance, generatedPasswords }, ignoredColumns, rows: [{ row, username, ok, error?: { code, message }, password? }] }` where `row` is the file's own line number. A file that cannot be used at all has `fileError` (`CSV_EMPTY`, `CSV_UNREADABLE`, `CSV_MISSING_COLUMNS`, `CSV_TOO_MANY_ROWS`, `PLAN_NOT_FOUND`, `RESELLER_NOT_FOUND`). Row error codes: `INVALID_USERNAME`, `DUPLICATE_IN_FILE`, `USERNAME_TAKEN`, `INVALID_NAME`, `INVALID_PASSWORD`, `PLAN_NOT_FOUND`, `INVALID_SERVICE`, `INVALID_EXPIRY`, `INVALID_BALANCE`, `INVALID_IP`, `INVALID_MAC`, `GROUP_NOT_FOUND`.
+- Sending the same file twice is safe: every row of the second run fails with `USERNAME_TAKEN`.
 
 ## Refunds
 
