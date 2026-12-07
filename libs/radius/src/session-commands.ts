@@ -41,7 +41,7 @@ export interface LimitChange {
 }
 
 /** Queues a limit change for every session online on a plan's vouchers and subscribers (the plan's speed was edited). Returns how many. */
-export function enqueueLimitChange(tx: Tx, planId: string, change: LimitChange, reason: string, requestedBy: string): Promise<number> {
+export function enqueueLimitChange(tx: Tx, planId: string, change: LimitChange, reason: string, requestedBy: string, o: { exceptGroup?: string } = {}): Promise<number> {
   const payload = JSON.stringify(change);
   return tx.$executeRaw`
     INSERT INTO "SessionCommand" (id, "tenantId", kind, status, username, "acctSessionId", "nasIp", payload, reason, "requestedBy")
@@ -50,7 +50,21 @@ export function enqueueLimitChange(tx: Tx, planId: string, change: LimitChange, 
     FROM radacct a
     JOIN (SELECT username, "planId" FROM "Voucher" UNION ALL SELECT username, "planId" FROM "Subscriber") v ON v.username = a.username
     JOIN nas n ON n.nasname = host(a.nasipaddress)
-    WHERE a.acctstoptime IS NULL AND v."planId" = ${planId}::uuid AND n."isActive"`;
+    WHERE a.acctstoptime IS NULL AND v."planId" = ${planId}::uuid AND n."isActive"
+      AND (${o.exceptGroup ?? null}::text IS NULL OR NOT EXISTS (SELECT 1 FROM radusergroup g WHERE g.username = a.username AND g.groupname = ${o.exceptGroup ?? null}))`;
+}
+
+/** Queues a limit change for the open sessions of these users (a window began, or fair use slowed or released them). Returns how many. */
+export function enqueueLimitChangeForUsers(tx: Tx, usernames: string[], change: LimitChange, reason: string, requestedBy: string): Promise<number> {
+  if (usernames.length === 0) return Promise.resolve(0);
+  const payload = JSON.stringify(change);
+  return tx.$executeRaw`
+    INSERT INTO "SessionCommand" (id, "tenantId", kind, status, username, "acctSessionId", "nasIp", payload, reason, "requestedBy")
+    SELECT gen_random_uuid(), n."tenantId", 'SET_LIMITS'::"SessionCommandKind", 'PENDING'::"SessionCommandStatus",
+           a.username, a.acctsessionid, n."tunnelIp", ${payload}::jsonb, ${reason}, ${requestedBy}
+    FROM radacct a
+    JOIN nas n ON n.nasname = host(a.nasipaddress)
+    WHERE a.acctstoptime IS NULL AND a.username = ANY(${usernames}::text[]) AND n."isActive"`;
 }
 
 export type { Prisma };

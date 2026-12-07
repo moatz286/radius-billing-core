@@ -222,6 +222,22 @@ A plan (`POST /plans`, `PATCH /plans/:id`, and every plan returned) has an optio
 `null` means no burst. All five values are required together; the burst speed may not be lower than the plan speed (400), and a threshold may not be higher than its burst speed (400).
 `PATCH` with `"burst": null` removes it. Changing a burst, like changing a speed, updates sessions already online.
 
+## Plans: fair use and speed windows
+
+Two more optional rules on a plan (`POST /plans`, `PATCH /plans/:id`, and every plan returned). Both change speed **without disconnecting anyone**: sessions already online are told the new speed (a limit change to the router), and new logins get it from FreeRADIUS.
+
+**Fair use** slows a subscriber after they have used a set amount of data in the period, instead of cutting them off:
+```json
+"fairUse": { "afterMiB": 51200, "downKbps": 1024, "upKbps": 256 }
+```
+`null` means no rule. Usage is the finished sessions plus what the open ones have used so far. Within about a minute of reaching `afterMiB` the subscriber moves to the plan's slower speed (the plan's other limits, such as a data cap, still apply); a renewal, or extra quota granted with `POST /subscribers/:id/quota`, that brings the usage back under the line returns them to full speed. The subscriber's detail has `throttled: true` while they are slowed. The slower speed cannot be higher than the plan's (400), and `afterMiB` must be below the plan's data cap if it has one (400). Removing or editing the rule applies to people already slowed. For **subscribers** only; vouchers are not slowed.
+
+**Speed windows** give the plan another speed at certain times of the day (Khartoum time), such as a night boost:
+```json
+"speedWindows": [ { "from": "00:00", "to": "06:00", "downKbps": 8192, "upKbps": 2048 } ]
+```
+`[]` means none. At most four, `HH:MM` (24 hours), never overlapping (touching is fine); `to` earlier than `from` runs past midnight (`22:00` to `02:00`). A window's speed replaces the plan's speed, burst included, while it lasts, for subscribers **and** vouchers on the plan; people slowed by fair use keep their slower speed. The speed changes within a minute of a window starting or ending.
+
 ## Distributor revenue (`/reports/distributors`)
 
 For a period (`from`, `to`: Khartoum days, default the last 30; at most 366 days), what each distributor (reseller) sold and what it cost them. A sale has two prices: **retail** (what the customer pays) and **cost** (what the distributor's wallet was charged after their discount). The difference is the distributor's **margin**. Voucher sales and subscription activations/renewals (including automatic ones) count; refunds give both prices back.

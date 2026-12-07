@@ -195,6 +195,12 @@ model Plan {
   burstThresholdDownKbps Int?
   burstThresholdUpKbps   Int?
   burstTimeSeconds       Int?
+  // Fair use: after this much data in the period the subscriber slows to this speed (all three, or none; a CHECK in the database).
+  fupAfterMiB            Int?
+  fupDownKbps            Int?
+  fupUpKbps              Int?
+  // Speed windows (Khartoum time), e.g. a night boost: [{ from: "00:00", to: "06:00", downKbps, upKbps }]. At most four, never overlapping.
+  speedWindows           Json    @default("[]")
   radiusGroup            String  @unique // e.g. plan_ab12cd34
   isActive               Boolean @default(true)
 

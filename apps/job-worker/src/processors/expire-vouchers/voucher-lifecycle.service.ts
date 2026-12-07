@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { DatabaseService } from '@app/database';
-import { autoRenewSubscribers, enforceSubscriberQuota, purgeExpiredSubscribers, purgeTrash, runVoucherLifecycle, suspendDebtors, type LifecycleReport } from '@app/radius';
+import { applySpeedPolicies, autoRenewSubscribers, enforceSubscriberQuota, purgeExpiredSubscribers, purgeTrash, runVoucherLifecycle, suspendDebtors, type LifecycleReport } from '@app/radius';
 import { parseLifecycleConfig } from './lifecycle-config.js';
 
 @Injectable()
@@ -30,6 +30,8 @@ export class VoucherLifecycleService {
     const purged = await purgeExpiredSubscribers(this.db);
     const trash = await purgeTrash(this.db);
     if (trash.deleted > 0) this.logger.log(`Subscribers: ${trash.deleted} removed from the trash for good.`);
+    const speed = await applySpeedPolicies(this.db);
+    if (speed.windowsChanged + speed.throttled + speed.released > 0) this.logger.log(`Speeds: ${speed.windowsChanged} plan(s) changed by a window, ${speed.throttled} slowed by fair use, ${speed.released} back to full speed.`);
     const quota = await enforceSubscriberQuota(this.db);
     if (quota.disconnected > 0) this.logger.log(`Subscribers: ${quota.disconnected} sessions ended, quota used up.`);
     if (debt.suspended > 0) this.logger.log(`Subscribers: ${debt.suspended} suspended for debt.`);

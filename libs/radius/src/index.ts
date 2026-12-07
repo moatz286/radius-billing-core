@@ -11,3 +11,5 @@ export * from './voucher-lifecycle.js';
 export * from './subscriber-policy.js';
 export * from './subscriber-quota.js';
 export * from './subscriber-autorenew.js';
+export * from './speed-windows.js';
+export * from './speed-policy.js';

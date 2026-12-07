@@ -1,6 +1,7 @@
 import type { Prisma } from '@app/database';
 import { ATTR, type RadiusRow } from './attributes.js';
-import { formatExpiration, planGroupRows, type PlanSpec } from './plan-rows.js';
+import { formatExpiration, fupRate, planGroupRows, type PlanSpec } from './plan-rows.js';
+import { fupGroupName } from './speed-windows.js';
 
 /** A database or a transaction: everything here takes either, so callers decide the transaction boundary. */
 export type Tx = Prisma.TransactionClient;
@@ -9,12 +10,29 @@ export type Tx = Prisma.TransactionClient;
  * Writes a plan's group rows, replacing the old ones. Safe to repeat. Callers
  * pass the plan's radiusGroup; changing a plan changes everyone in the group at once.
  */
-export async function syncPlanGroup(tx: Tx, radiusGroup: string, plan: PlanSpec): Promise<void> {
-  const { check, reply } = planGroupRows(plan);
+export async function syncPlanGroup(tx: Tx, radiusGroup: string, plan: PlanSpec, now: Date = new Date()): Promise<void> {
+  await writeGroup(tx, radiusGroup, planGroupRows(plan, now));
+  await syncFupGroup(tx, radiusGroup, plan);
+}
+
+async function writeGroup(tx: Tx, radiusGroup: string, { check, reply }: { check: RadiusRow[]; reply: RadiusRow[] }): Promise<void> {
   await tx.radgroupcheck.deleteMany({ where: { groupname: radiusGroup } });
   await tx.radgroupreply.deleteMany({ where: { groupname: radiusGroup } });
   await tx.radgroupcheck.createMany({ data: check.map((r) => ({ groupname: radiusGroup, ...r })) });
   await tx.radgroupreply.createMany({ data: reply.map((r) => ({ groupname: radiusGroup, ...r })) });
+}
+
+/**
+ * The group a plan's slowed-down subscribers are in: the plan's limits with the fair-use speed (no burst). Written when the plan has a
+ * fair-use rule and removed when it does not; moving people out of it first is the caller's job (see applySpeedPolicies).
+ */
+export async function syncFupGroup(tx: Tx, radiusGroup: string, plan: PlanSpec): Promise<void> {
+  const rate = fupRate(plan);
+  if (!rate) {
+    await removePlanGroup(tx, fupGroupName(radiusGroup));
+    return;
+  }
+  await writeGroup(tx, fupGroupName(radiusGroup), planGroupRows(plan, new Date(), rate));
 }
 
 export async function removePlanGroup(tx: Tx, radiusGroup: string): Promise<void> {

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { windowMinutes } from '@app/radius';
 
 /** Money in SDG with at most two decimals, as a string so nothing rounds on the way. */
 export const moneySchema = z
@@ -35,6 +36,32 @@ export const burstSchema = z.object({
 });
 export type Burst = z.infer<typeof burstSchema>;
 
+const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM, 24 hours, Khartoum time');
+const kbps = z.number().int().min(8).max(10_000_000);
+
+/** A stretch of the day (Khartoum time) with its own speed, such as a night boost. `to` earlier than `from` runs past midnight. */
+export const speedWindowSchema = z.object({ from: hhmm, to: hhmm, downKbps: kbps, upKbps: kbps }).refine((w) => w.from !== w.to, { path: ['to'], message: 'A window cannot start and end at the same time' });
+export const speedWindowsSchema = z
+  .array(speedWindowSchema)
+  .max(4, 'At most four windows')
+  .superRefine((windows, ctx) => {
+    const seen = new Set<number>();
+    windows.forEach((w, i) => {
+      for (const m of windowMinutes(w)) {
+        if (seen.has(m)) {
+          ctx.addIssue({ code: 'custom', path: [i], message: 'Windows cannot overlap' });
+          return;
+        }
+      }
+      for (const m of windowMinutes(w)) seen.add(m);
+    });
+  });
+export type SpeedWindowInput = z.infer<typeof speedWindowSchema>;
+
+/** Fair use: after `afterMiB` of data in the period the subscriber slows to this speed until the next renewal. */
+export const fairUseSchema = z.object({ afterMiB: z.number().int().min(1).max(100_000_000), downKbps: kbps, upKbps: kbps });
+export type FairUse = z.infer<typeof fairUseSchema>;
+
 export const createPlanSchema = z.object({
   tenantId: z.uuid().optional(), // a super admin names the tenant; everyone else gets their own
   code: planFields.code,
@@ -50,12 +77,14 @@ export const createPlanSchema = z.object({
   idleTimeout: planFields.idleTimeout.default(null),
   interimInterval: planFields.interimInterval.default(300),
   burst: burstSchema.nullable().default(null),
+  fairUse: fairUseSchema.nullable().default(null),
+  speedWindows: speedWindowsSchema.default([]),
 });
 export type CreatePlan = z.infer<typeof createPlanSchema>;
 
 /** The plan code is fixed: it is how plans are referred to on printed material. */
 export const updatePlanSchema = z
-  .object({ ...planFields, burst: burstSchema.nullable(), code: z.never().optional() })
+  .object({ ...planFields, burst: burstSchema.nullable(), fairUse: fairUseSchema.nullable(), speedWindows: speedWindowsSchema, code: z.never().optional() })
   .omit({ code: true })
   .partial()
   .refine((v) => Object.keys(v).length > 0, 'Nothing to update');

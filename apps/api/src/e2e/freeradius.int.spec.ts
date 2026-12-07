@@ -1,5 +1,5 @@
 import { networkInterfaces } from 'node:os';
-import { runVoucherLifecycle } from '@app/radius';
+import { applySpeedPolicies, runVoucherLifecycle } from '@app/radius';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { RadiusClient } from '../testing/radius-client.js';
 import { TEST_DB_URL, startTestApp, type TestApp } from '../testing/test-app.js';
@@ -237,6 +237,38 @@ describe.skipIf(!TEST_DB_URL || !HOST)('FreeRADIUS end to end', () => {
       // The day passes: FreeRADIUS refuses on the Expiration row alone, before any job runs.
       await t.db.radcheck.updateMany({ where: { username: code, attribute: 'Expiration' }, data: { value: 'Jan 01 2020 00:00:00' } });
       expect((await login(code)).accepted).toBe(false);
+    });
+  });
+
+  describe('speed rules', () => {
+    const subscriber = async (planId: string) => {
+      const username = `fup${Date.now() % 1_000_000}${++seq}`;
+      const res = await t.call('POST', '/subscribers', { token: admin.token, headers: { 'idempotency-key': `fr-key-${seq}-${Date.now()}` }, body: { username, password: 'Passw0rdSpeed1', fullName: 'F', planId } });
+      expect(res.status).toBe(201);
+      return { username, id: res.body.subscriber.id as string, login: () => radius.login({ username, password: 'Passw0rdSpeed1' }) };
+    };
+
+    it('logs a subscriber in at the slower speed once fair use has slowed them, and at full speed again after a renewal', async () => {
+      const fair = await t.plan(admin.token, { code: `FRFUP${++seq}`, downKbps: 1024, upKbps: 512, validitySeconds: 86_400, fairUse: { afterMiB: 50, downKbps: 256, upKbps: 64 } });
+      const s = await subscriber(fair.id);
+      expect((await s.login()).rateLimit).toBe('512k/1024k');
+      await t.call('POST', `/subscribers/${s.id}/usage`, { token: admin.token, headers: { 'idempotency-key': `fr-use-${seq}-${Date.now()}` }, body: { usedMiB: 60 } });
+      expect((await applySpeedPolicies(t.db)).throttled).toBeGreaterThanOrEqual(1);
+      const slow = await s.login();
+      expect(slow.accepted).toBe(true);
+      expect(slow.rateLimit).toBe('64k/256k'); // the plan's own caps, only slower
+      await t.call('POST', `/subscribers/${s.id}/renew`, { token: admin.token, headers: { 'idempotency-key': `fr-renew-${seq}-${Date.now()}` }, body: {} });
+      await applySpeedPolicies(t.db);
+      expect((await s.login()).rateLimit).toBe('512k/1024k');
+    });
+
+    it('logs people in at the speed of the window in force', async () => {
+      const night = await t.plan(admin.token, { code: `FRWIN${++seq}`, downKbps: 1024, upKbps: 512, validitySeconds: 86_400, speedWindows: [{ from: '03:00', to: '04:00', downKbps: 4096, upKbps: 1024 }] });
+      const s = await subscriber(night.id);
+      await applySpeedPolicies(t.db, { now: new Date('2026-12-07T01:30:00Z') }); // 03:30 in Khartoum
+      expect((await s.login()).rateLimit).toBe('1024k/4096k');
+      await applySpeedPolicies(t.db, { now: new Date('2026-12-07T10:00:00Z') }); // noon
+      expect((await s.login()).rateLimit).toBe('512k/1024k');
     });
   });
 });

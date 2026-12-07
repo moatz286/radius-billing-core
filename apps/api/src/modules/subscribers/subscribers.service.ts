@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto';
 import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService, Prisma, type Plan, type Subscriber, type SubscriberEntryKind } from '@app/database';
-import { ATTR, TRASH_RETENTION_DAYS, alignToHour, blockVouchers, deprovisionVouchers, enqueueDisconnects, provisionSubscriber, readSubscriberPolicy, resetUsage, setExpiration, setMac, setStaticIp, setSubscriberGroup, setSubscriberPassword, unblockVouchers } from '@app/radius';
+import { ATTR, FUP_SUFFIX, TRASH_RETENTION_DAYS, alignToHour, blockVouchers, deprovisionVouchers, enqueueDisconnects, provisionSubscriber, readSubscriberPolicy, resetUsage, setExpiration, setMac, setStaticIp, setSubscriberGroup, setSubscriberPassword, unblockVouchers } from '@app/radius';
 import { CodedHttpException, ErrorCode, conflict } from '../../common/api-error.js';
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { mayDo, type Permission } from '../../common/permissions.js';
@@ -394,7 +394,7 @@ export class SubscribersService {
 
   async get(user: AuthUser, id: string) {
     const sub = await this.find(user, id);
-    const [presented, sessions, renewals] = await Promise.all([
+    const [presented, sessions, renewals, slowed] = await Promise.all([
       this.present(sub, this.db),
       this.db.$queryRaw<{ id: string; started: Date; stopped: Date | null; seconds: string | null; input: string | null; output: string | null; ip: string | null; mac: string | null; nas: string; cause: string | null }[]>`
         SELECT a.radacctid::text AS id, a.acctstarttime AS started, a.acctstoptime AS stopped, a.acctsessiontime::text AS seconds,
@@ -402,9 +402,12 @@ export class SubscribersService {
                a.callingstationid AS mac, host(a.nasipaddress) AS nas, a.acctterminatecause AS cause
         FROM radacct a WHERE a.username = ${sub.username} ORDER BY a.acctstarttime DESC LIMIT 10`,
       this.db.transaction.findMany({ where: { subscriberId: sub.id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 10 }),
+      this.db.radusergroup.findFirst({ where: { username: sub.username, groupname: { endsWith: FUP_SUFFIX } }, select: { id: true } }),
     ]);
     return {
       ...presented,
+      /** True while the plan's fair-use rule has slowed this subscriber, until the next renewal or a grant of extra data. */
+      throttled: !!slowed,
       recentSessions: sessions.map((r) => ({
         id: r.id, startedAt: r.started, stoppedAt: r.stopped, seconds: r.seconds === null ? null : Number(r.seconds),
         inputOctets: r.input === null ? null : Number(r.input), outputOctets: r.output === null ? null : Number(r.output),

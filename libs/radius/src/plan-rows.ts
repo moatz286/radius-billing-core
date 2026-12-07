@@ -1,4 +1,5 @@
 import { ATTR, type RadiusRow } from './attributes.js';
+import { activeWindow, readWindows, type SpeedWindow } from './speed-windows.js';
 
 /** The plan fields that reach FreeRADIUS. */
 export interface PlanSpec {
@@ -16,6 +17,17 @@ export interface PlanSpec {
   burstThresholdDownKbps?: number | null;
   burstThresholdUpKbps?: number | null;
   burstTimeSeconds?: number | null;
+  /** Fair use: after this much data in the period the subscriber slows to the speed below (all three, or none). */
+  fupAfterMiB?: number | null;
+  fupDownKbps?: number | null;
+  fupUpKbps?: number | null;
+  /** Speed windows in Khartoum time; none by default. */
+  speedWindows?: SpeedWindow[];
+}
+
+/** A plan row (its windows are stored as JSON) as the spec the group rows are made from. */
+export function planSpecOf<P extends { speedWindows?: unknown }>(plan: P): Omit<P, 'speedWindows'> & { speedWindows: SpeedWindow[] } {
+  return { ...plan, speedWindows: readWindows(plan.speedWindows) };
 }
 
 /**
@@ -26,6 +38,17 @@ export function rateLimitOf(p: PlanSpec): string {
   const base = `${p.upKbps}k/${p.downKbps}k`;
   if (p.burstDownKbps == null || p.burstUpKbps == null || p.burstThresholdDownKbps == null || p.burstThresholdUpKbps == null || p.burstTimeSeconds == null) return base;
   return `${base} ${p.burstUpKbps}k/${p.burstDownKbps}k ${p.burstThresholdUpKbps}k/${p.burstThresholdDownKbps}k ${p.burstTimeSeconds}/${p.burstTimeSeconds}`;
+}
+
+/** The Mikrotik-Rate-Limit a plan's own group should carry now: a window's speed, else the plan's (with its burst). */
+export function effectiveRate(plan: PlanSpec, at: Date): string {
+  const w = activeWindow(plan.speedWindows ?? [], at);
+  return w ? `${w.upKbps}k/${w.downKbps}k` : rateLimitOf(plan);
+}
+
+/** The Mikrotik-Rate-Limit for a slowed-down subscriber, or null when the plan has no fair-use rule. */
+export function fupRate(plan: PlanSpec): string | null {
+  return plan.fupDownKbps == null || plan.fupUpKbps == null ? null : `${plan.fupUpKbps}k/${plan.fupDownKbps}k`;
 }
 
 export interface GroupRows {
@@ -46,7 +69,7 @@ const MIB = 1024n * 1024n;
  * voucher_usage; validity (wall-clock life) is not here: it starts at first
  * login, so the expiry job writes an Expiration row per voucher.
  */
-export function planGroupRows(plan: PlanSpec): GroupRows {
+export function planGroupRows(plan: PlanSpec, now: Date = new Date(), rateLimit?: string): GroupRows {
   const check: RadiusRow[] = [{ attribute: ATTR.simultaneousUse, op: ':=', value: String(plan.simultaneousUse) }];
   if (plan.uptimeSeconds != null) {
     check.push({ attribute: ATTR.maxSession, op: ':=', value: String(plan.uptimeSeconds) });
@@ -56,7 +79,7 @@ export function planGroupRows(plan: PlanSpec): GroupRows {
   }
 
   const reply: RadiusRow[] = [
-    { attribute: ATTR.rateLimit, op: ':=', value: rateLimitOf(plan) },
+    { attribute: ATTR.rateLimit, op: ':=', value: rateLimit ?? effectiveRate(plan, now) },
     { attribute: ATTR.interimInterval, op: ':=', value: String(plan.interimInterval) },
   ];
   if (plan.idleTimeout != null) {
