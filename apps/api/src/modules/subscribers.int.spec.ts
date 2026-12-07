@@ -664,7 +664,7 @@ describe.skipIf(!TEST_DB_URL)('subscriber accounts', () => {
   describe('usage and quota', () => {
     const MIB = 1048576;
     const one = async (planId = plan.id) => (await create(adminA.token, { planId })).body.subscriber;
-    const post = (token: string, id: string, path: 'usage' | 'quota', body: Record<string, unknown>) => t.call('POST', `/subscribers/${id}/${path}`, { token, body });
+    const post = (token: string, id: string, path: 'usage' | 'quota', body: Record<string, unknown>, key = `uq-${Math.random()}`) => t.call('POST', `/subscribers/${id}/${path}`, { token, headers: { 'idempotency-key': key }, body });
     const openSession = (username: string, ip: string, octets: number, seconds = 600) =>
       t.db.$executeRawUnsafe(
         `INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, acctstarttime, acctupdatetime, acctinputoctets, acctoutputoctets, acctsessiontime) VALUES ($1, $1, $2, $3::inet, now() - interval '10 minutes', now() - interval '1 minute', $4, 0, $5)`,

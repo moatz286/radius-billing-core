@@ -640,6 +640,7 @@ enum SubscriberEntryKind {
   DEBT // an amount the customer owes was recorded
   RENEWAL // a renewal was paid from the balance
   ADDON // an add-on package was paid from the balance
+  REFUND // a renewal or add-on that was paid from the balance was taken back
 }
 
 /// A subscriber's own ledger: every change of `balance`, append-only (corrections are new rows).
@@ -661,6 +662,20 @@ model SubscriberEntry {
   @@index([subscriberId, createdAt])
   @@index([tenantId, createdAt])
   @@index([shiftId])
+}
+
+/// A hand-made change of a subscriber's usage or quota, one row per Idempotency-Key so a retry is not applied twice.
+model SubscriberUsageChange {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @db.Uuid
+  subscriberId   String   @db.Uuid
+  action         String // usage | quota
+  request        Json // what was asked, to tell a retry from a different request using the same key
+  idempotencyKey String   @unique
+  createdBy      String?  @db.Uuid
+  createdAt      DateTime @default(now())
+
+  @@index([subscriberId, createdAt])
 }
 
 /// Extra data and/or time a subscriber can buy on top of the plan during the current period (lost at the next renewal).

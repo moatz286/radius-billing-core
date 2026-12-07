@@ -20,6 +20,9 @@ Every error is `{ "statusCode": 409, "error": "Conflict", "message": "…English
 | `TENDER_TOO_LOW` | 400 | cash received is less than the price | `retailTotal`, `received` |
 | `SALE_ALREADY_REFUNDED` | 409 | refunding a sale that was already refunded | |
 | `REFUND_VOUCHERS_IN_USE` | 409 | refunding a sale whose vouchers were already used | |
+| `CHARGE_ALREADY_REFUNDED` | 409 | refunding a renewal or add-on that was already refunded | |
+| `REFUND_NOT_LATEST` | 409 | refunding a renewal that a later one or a hand edit of the end date has replaced | |
+| `CHARGE_NOT_REFUNDABLE` | 409 | refunding a charge that has no record of what it changed | |
 | `RECEIPT_ALREADY_PENDING` | 409 | a receipt is already waiting for review on this payment | |
 | `RECEIPT_TOO_MANY` | 409 | five receipts were already uploaded for this payment | |
 | `RECEIPT_DUPLICATE_TRX` | 409 | this Trx. ID or this image already backs another payment | |

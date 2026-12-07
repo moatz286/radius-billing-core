@@ -81,6 +81,13 @@ export class SubscribersController {
     return this.subscribers.renew(user, id, body, requireIdempotencyKey(key));
   }
 
+  /** Take back a renewal, an activation or an add-on: the money returns and what it bought is undone. Admin only; one charge, once. */
+  @Can(AccessPolicy, 'tenantAdmin')
+  @Post(':id/charges/:transactionId/refund')
+  refundCharge(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Param('transactionId', { schema: idSchema }) transactionId: string) {
+    return this.subscribers.refundCharge(user, id, transactionId);
+  }
+
   /** Buy an add-on package (extra data or time for the rest of this period). */
   @Can(AccessPolicy, 'seller')
   @Post(':id/addons')
@@ -123,15 +130,15 @@ export class SubscribersController {
   /** Record consumption by hand (add, or set an exact figure). */
   @Can(AccessPolicy, 'tenantAdmin')
   @Post(':id/usage')
-  usage(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Body({ schema: usageSchema }) body: UsageBody) {
-    return this.subscribers.adjustUsage(user, id, body);
+  usage(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Headers('idempotency-key') key: string | undefined, @Body({ schema: usageSchema }) body: UsageBody) {
+    return this.subscribers.adjustUsage(user, id, body, requireIdempotencyKey(key));
   }
 
   /** Grant extra data or time for the rest of this period. */
   @Can(AccessPolicy, 'tenantAdmin')
   @Post(':id/quota')
-  quota(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Body({ schema: quotaSchema }) body: QuotaBody) {
-    return this.subscribers.grantQuota(user, id, body);
+  quota(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Headers('idempotency-key') key: string | undefined, @Body({ schema: quotaSchema }) body: QuotaBody) {
+    return this.subscribers.grantQuota(user, id, body, requireIdempotencyKey(key));
   }
 
   @Can(AccessPolicy, 'tenantAdmin')

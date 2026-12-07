@@ -34,8 +34,9 @@ admin (the whole tenant; direct sales). Locking, deleting and changing a plan wi
 | `POST /subscribers/:id/balance` | `{ "amount": "500", "note"? }` + `Idempotency-Key`: the customer paid in (a reseller for their own customers) |
 | `POST /subscribers/:id/debt` | admin, same body: an amount the customer owes |
 | `GET /subscribers/:id/ledger` | the subscriber's own ledger, newest first: `{ balance, items, nextCursor }` |
-| `POST /subscribers/:id/usage` | admin: record consumption by hand, `{ "mode": "add"\|"set", "usedMiB"?, "usedSeconds"? }` |
-| `POST /subscribers/:id/quota` | admin: grant extra for the rest of this period, `{ "extraMiB"?, "extraSeconds"? }` |
+| `POST /subscribers/:id/usage` | admin: record consumption by hand, `{ "mode": "add"\|"set", "usedMiB"?, "usedSeconds"? }` + `Idempotency-Key` |
+| `POST /subscribers/:id/quota` | admin: grant extra for the rest of this period, `{ "extraMiB"?, "extraSeconds"? }` + `Idempotency-Key` |
+| `POST /subscribers/:id/charges/:transactionId/refund` | admin: take back a renewal, an activation or an add-on, see "Refunds" |
 | `POST /subscribers/:id/addons` | buy an add-on package (needs `Idempotency-Key`), see below |
 | `POST /subscribers/bulk` | one action over many subscribers, see below |
 | `POST /subscribers/:id/renew` | buy more time |
@@ -72,7 +73,17 @@ admin (the whole tenant; direct sales). Locking, deleting and changing a plan wi
 - What was used so far stops counting against the plan's time and data caps (the old figures are kept in the ledger row's `meta.usageBefore`).
 - Errors: 402 `WALLET_INSUFFICIENT`, 400 `TENDER_TOO_LOW`, 409 `SUBSCRIBER_DISABLED`, 409 `IDEMPOTENCY_KEY_REUSED`. A retry returns the same result with `"replayed": true`.
 - The ledger row is `SUBSCRIPTION` (`GET /transactions?type=SUBSCRIPTION`), linked to the subscriber and the cashier's open shift, so shifts count it.
-  There is no refund for a renewal yet.
+  A renewal can be refunded, see "Refunds".
+
+## Refunds
+
+`POST /subscribers/:id/charges/:transactionId/refund` (admin) takes back one charge: the `transactionId` of a renewal, an activation or an add-on, as returned when it was bought and listed in `renewals`. One charge can be refunded once (409 `CHARGE_ALREADY_REFUNDED`).
+
+- **The money returns** to where it came from: a reseller's wallet gets back what it paid, and if the customer paid from their own balance it is credited back as a `REFUND` entry in their ledger. Cash is counted as a refund in the shift that took it.
+- **A renewal or activation is undone:** the end date goes back to what it was (an activation goes back to `PENDING`, closed until paid), the plan goes back if the renewal changed it, and the usage the renewal reset is counted again. Only the **latest** period change can be refunded; if a later renewal exists or the end date was changed by hand it is 409 `REFUND_NOT_LATEST`, so refund the later one first.
+- **An add-on** takes its extra data or time away again. Once a renewal has started a new period it cannot be refunded (409 `REFUND_NOT_LATEST`).
+- A charge with no record of what it changed is 409 `CHARGE_NOT_REFUNDABLE`.
+- 201 `{ refund: { transactionId, refundOf, retailRefunded, walletRefunded, balanceRefunded, balance, createdAt }, subscriber }`. `walletRefunded` is `null` for an admin's direct sale and `balanceRefunded` is `null` unless the balance paid.
 
 ## Usage and quota
 
@@ -81,6 +92,7 @@ Every subscriber response carries `quota`: what is left of the plan's caps for t
 "quota": { "data": { "capBytes": 1048576000, "usedBytes": 314572800, "remainingBytes": 734003200 },
            "time": { "capSeconds": null, "usedSeconds": 5400, "remainingSeconds": null } }
 ```
+- Both need an `Idempotency-Key` (400 without one). A retry with the same key and the same body changes nothing and returns the subscriber with `"replayed": true`; the same key with another body is 409 `IDEMPOTENCY_KEY_REUSED`.
 - `POST …/usage` records consumption the system did not see (a customer moved here, a correction). `add` adds to what is counted, `set` replaces the figure you give (the other is left alone).
 - `POST …/quota` grants extra data or time **on top of the plan**, by lowering what counts as used, so `remainingBytes` can exceed `capBytes`. It lasts until the next renewal, which starts a fresh period.
 - Both are admin only, audited with the figures before the change, and **not idempotent**: a repeated request adds again.

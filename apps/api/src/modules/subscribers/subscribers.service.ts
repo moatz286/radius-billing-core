@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto';
 import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService, Prisma, type Plan, type Subscriber, type SubscriberEntryKind } from '@app/database';
-import { TRASH_RETENTION_DAYS, alignToHour, blockVouchers, deprovisionVouchers, enqueueDisconnects, provisionSubscriber, readSubscriberPolicy, resetUsage, setExpiration, setMac, setStaticIp, setSubscriberGroup, setSubscriberPassword, unblockVouchers } from '@app/radius';
+import { ATTR, TRASH_RETENTION_DAYS, alignToHour, blockVouchers, deprovisionVouchers, enqueueDisconnects, provisionSubscriber, readSubscriberPolicy, resetUsage, setExpiration, setMac, setStaticIp, setSubscriberGroup, setSubscriberPassword, unblockVouchers } from '@app/radius';
 import { CodedHttpException, ErrorCode, conflict } from '../../common/api-error.js';
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { Decimal, fmt, saleTotal } from '../../common/money.js';
@@ -18,6 +18,18 @@ const ONLINE_WINDOW = "interval '2 hours'";
 /** No 0/o, 1/l/i: a password read out over the phone. */
 const PASSWORD_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
 export const newSubscriberPassword = () => Array.from({ length: 8 }, () => PASSWORD_ALPHABET[randomInt(PASSWORD_ALPHABET.length)]).join('');
+
+interface ChargeMeta {
+  kind?: 'ADDON';
+  retailTotal?: string;
+  extraMiB?: number | null;
+  extraSeconds?: number | null;
+  previousExpiresAt?: string | null;
+  expiresAt?: string;
+  previousPlanId?: string;
+  usageBefore?: { seconds: number; bytes: number };
+  payment?: { method: string };
+}
 
 interface Live {
   seconds: number;
@@ -195,7 +207,7 @@ export class SubscribersService {
     const paid = await this.collect(tx, user, sub, {
       unitPrice: plan.price, quantity: periods, tender: tenderIn, fromBalance, idempotencyKey, entryKind: 'RENEWAL', what: 'renewal',
       meta: {
-        planId: plan.id, planCode: plan.code, periods,
+        planId: plan.id, planCode: plan.code, periods, previousPlanId: sub.planId,
         previousExpiresAt: previousExpiresAt?.toISOString() ?? null, expiresAt: expiresAt.toISOString(),
         usageBefore: { seconds: usageBefore.closedSeconds, bytes: Number(usageBefore.closedOctets) },
       },
@@ -633,14 +645,109 @@ export class SubscribersService {
     return { addOn: { id: addOn.id, code: addOn.code, name: addOn.name, extraMiB: addOn.extraMiB, extraSeconds: addOn.extraSeconds }, subscriber: await this.present(current, this.db), ...this.chargeOf(prior), replayed: true };
   }
 
+  // ---- refunds ------------------------------------------------------------------------------------------------
+
+  /**
+   * Takes back a renewal, an activation or an add-on, the way a voucher sale is taken back: the money returns (to the reseller's wallet
+   * and, if the customer paid from their own balance, to that balance as a REFUND entry), and what it bought is undone. A renewal puts
+   * back the end date, the plan and the usage it reset, so it must be the latest period change; an add-on takes its extra data or time
+   * away again and cannot be refunded once a renewal has replaced the period. One charge can be refunded once. Admin only.
+   */
+  async refundCharge(user: AuthUser, id: string, transactionId: string) {
+    const sub = await this.find(user, id);
+    const charge = await this.db.transaction.findFirst({ where: { id: transactionId, subscriberId: sub.id, tenantId: sub.tenantId, type: 'SUBSCRIPTION' } });
+    if (!charge) throw new NotFoundException('Charge not found');
+    const refundKey = `refund:${charge.id}`;
+    try {
+      return await this.chargedTransaction(null, async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "Subscriber" WHERE id = ${sub.id}::uuid FOR UPDATE`;
+        const current = await tx.subscriber.findUniqueOrThrow({ where: { id: sub.id } });
+        // Checked first, under the subscriber's lock, so two refunds of one charge cannot both pass.
+        if (await tx.transaction.findUnique({ where: { idempotencyKey: refundKey }, select: { id: true } })) throw conflict(ErrorCode.CHARGE_ALREADY_REFUNDED, 'This charge was already refunded');
+        const m = (charge.meta ?? {}) as ChargeMeta;
+        const isAddOn = m.kind === 'ADDON';
+        const retail = new Decimal(m.retailTotal ?? charge.amount.negated().toFixed(2));
+        const now = new Date();
+        let planChanged = false;
+        let nowExpired = false;
+
+        if (isAddOn) {
+          const later = await tx.transaction.findMany({ where: { subscriberId: sub.id, type: 'SUBSCRIPTION', createdAt: { gt: charge.createdAt } }, select: { id: true, meta: true } });
+          const refunded = new Set((await tx.transaction.findMany({ where: { idempotencyKey: { in: later.map((l) => `refund:${l.id}`) } }, select: { meta: true } })).map((r) => (r.meta as { refundOf?: string }).refundOf));
+          if (later.some((l) => (l.meta as ChargeMeta).kind !== 'ADDON' && !refunded.has(l.id))) throw conflict(ErrorCode.REFUND_NOT_LATEST, 'A renewal came after this add-on, which ended the period it was bought for; it cannot be refunded');
+          const bytes = m.extraMiB == null ? null : BigInt(m.extraMiB) * 1048576n;
+          await tx.$executeRaw`UPDATE voucher_usage SET closed_octets = closed_octets + coalesce(${bytes}::bigint, 0), closed_seconds = closed_seconds + coalesce(${m.extraSeconds ?? null}::int, 0) WHERE username = ${sub.username}`;
+        } else {
+          if (!m.expiresAt || m.previousExpiresAt === undefined) throw conflict(ErrorCode.CHARGE_NOT_REFUNDABLE, 'This charge has no record of what it changed, so it cannot be undone');
+          if (!current.expiresAt || current.expiresAt.getTime() !== new Date(m.expiresAt).getTime()) throw conflict(ErrorCode.REFUND_NOT_LATEST, 'The end date has changed since this charge; only the latest renewal can be refunded');
+          const previous = m.previousExpiresAt ? new Date(m.previousExpiresAt) : null;
+          const status = current.status === 'DISABLED' ? 'DISABLED' : !previous ? 'PENDING' : previous > now ? 'ACTIVE' : 'EXPIRED';
+          const activatedAt = previous ? current.activatedAt : null;
+          let planId = current.planId;
+          if (m.previousPlanId && m.previousPlanId !== current.planId) {
+            const back = await tx.plan.findFirst({ where: { id: m.previousPlanId, tenantId: sub.tenantId } });
+            if (back) {
+              planId = back.id;
+              planChanged = true;
+              await setSubscriberGroup(tx, sub.username, back.radiusGroup);
+            }
+          }
+          await tx.subscriber.update({ where: { id: sub.id }, data: { status, expiresAt: previous, activatedAt, planId } });
+          if (previous) await setExpiration(tx, [sub.username], previous);
+          else await tx.radcheck.deleteMany({ where: { username: sub.username, attribute: ATTR.expiration } });
+          if (status === 'EXPIRED' || status === 'PENDING') {
+            await blockVouchers(tx, [sub.username]);
+            nowExpired = true;
+          }
+          if (m.usageBefore) {
+            await tx.$executeRaw`UPDATE voucher_usage SET closed_octets = closed_octets + ${BigInt(m.usageBefore.bytes)}::bigint, closed_seconds = closed_seconds + ${m.usageBefore.seconds}::int WHERE username = ${sub.username}`;
+          }
+          if (nowExpired || planChanged) await enqueueDisconnects(tx, [sub.username], 'charge-refunded', user.id);
+        }
+
+        // The money: a reseller's wallet gets back what it paid; a customer who paid from their balance gets that back too.
+        let walletBalance: Decimal | null = null;
+        const walletBack = charge.amount.negated();
+        if (charge.resellerId) {
+          [{ balance: walletBalance }] = await tx.$queryRaw<{ balance: Decimal }[]>`UPDATE "Reseller" SET balance = balance + ${walletBack} WHERE id = ${charge.resellerId}::uuid RETURNING balance`;
+        }
+        let customerBalance: Decimal | null = null;
+        if (m.payment?.method === 'BALANCE') {
+          customerBalance = await this.post(tx, current, retail);
+          await tx.subscriberEntry.create({ data: { tenantId: sub.tenantId, subscriberId: sub.id, kind: 'REFUND', amount: retail, balanceAfter: customerBalance, transactionId: charge.id, idempotencyKey: `entry:${refundKey}`, note: isAddOn ? 'add-on refund' : 'renewal refund', createdBy: user.id } });
+          if (customerBalance.gte(0)) {
+            const after = await tx.subscriber.findUniqueOrThrow({ where: { id: sub.id } });
+            if (after.status === 'DISABLED' && after.disabledReason === 'DEBT') await this.liftDebtSuspension(tx, after);
+          }
+        }
+        const row = await tx.transaction.create({
+          data: {
+            tenantId: sub.tenantId, resellerId: charge.resellerId, type: 'REFUND', status: 'SUCCEEDED', amount: walletBack, balanceAfter: walletBalance, subscriberId: sub.id,
+            idempotencyKey: refundKey, createdBy: user.id,
+            shiftId: charge.shiftId, // counted against the shift that took the money
+            meta: { refundOf: charge.id, by: user.id, retailRefunded: retail.toFixed(2), kind: isAddOn ? 'ADDON' : 'RENEWAL', subscriberUsername: sub.username },
+          },
+        });
+        await this.audit.record({ tenantId: sub.tenantId, actor: user.id, action: 'subscriber.refund', entity: 'Subscriber', entityId: sub.id, meta: { charge: charge.id, refund: row.id, retailRefunded: retail.toFixed(2) } }, tx);
+        return {
+          refund: { transactionId: row.id, refundOf: charge.id, retailRefunded: retail.toFixed(2), walletRefunded: charge.resellerId ? walletBack.toFixed(2) : null, balanceRefunded: customerBalance ? retail.toFixed(2) : null, balance: fmt(customerBalance), createdAt: row.createdAt },
+          subscriber: await this.present(await tx.subscriber.findUniqueOrThrow({ where: { id: sub.id } }), tx),
+        };
+      });
+    } catch (e) {
+      if (isUniqueViolation(e)) throw conflict(ErrorCode.CHARGE_ALREADY_REFUNDED, 'This charge was already refunded');
+      throw e;
+    }
+  }
+
   // ---- usage and quota ------------------------------------------------------------------------------------------
 
   /** Records consumption by hand: added to what is counted, or set to an exact figure. Admin only. */
-  async adjustUsage(user: AuthUser, id: string, input: UsageBody) {
+  async adjustUsage(user: AuthUser, id: string, input: UsageBody, key: string) {
     const sub = await this.find(user, id);
     const bytes = input.usedMiB === undefined ? null : BigInt(input.usedMiB) * 1048576n;
     const seconds = input.usedSeconds ?? null;
-    return this.shiftUsage(user, sub, 'subscriber.usage', { mode: input.mode, usedMiB: input.usedMiB ?? null, usedSeconds: seconds }, async (tx) => {
+    return this.shiftUsage(user, sub, 'usage', key, 'subscriber.usage', { mode: input.mode, usedMiB: input.usedMiB ?? null, usedSeconds: seconds }, async (tx) => {
       if (input.mode === 'set') {
         await tx.$executeRaw`UPDATE voucher_usage SET closed_octets = coalesce(${bytes}::bigint, closed_octets), closed_seconds = coalesce(${seconds}::int, closed_seconds) WHERE username = ${sub.username}`;
       } else {
@@ -650,24 +757,45 @@ export class SubscribersService {
   }
 
   /** Grants extra data or time for the rest of this period: it lowers what counts as used, so it is gone at the next renewal. Admin only. */
-  async grantQuota(user: AuthUser, id: string, input: QuotaBody) {
+  async grantQuota(user: AuthUser, id: string, input: QuotaBody, key: string) {
     const sub = await this.find(user, id);
     const bytes = input.extraMiB === undefined ? null : BigInt(input.extraMiB) * 1048576n;
     const seconds = input.extraSeconds ?? null;
-    return this.shiftUsage(user, sub, 'subscriber.quota', { extraMiB: input.extraMiB ?? null, extraSeconds: seconds }, async (tx) => {
+    return this.shiftUsage(user, sub, 'quota', key, 'subscriber.quota', { extraMiB: input.extraMiB ?? null, extraSeconds: seconds }, async (tx) => {
       await tx.$executeRaw`UPDATE voucher_usage SET closed_octets = closed_octets - coalesce(${bytes}::bigint, 0), closed_seconds = closed_seconds - coalesce(${seconds}::int, 0) WHERE username = ${sub.username}`;
     });
   }
 
-  private async shiftUsage(user: AuthUser, sub: Subscriber, action: string, meta: Prisma.InputJsonValue, change: (tx: Prisma.TransactionClient) => Promise<void>) {
+  /** Applies a hand-made change once per Idempotency-Key: a retry returns the subscriber as it is now, marked `replayed`, and changes nothing. */
+  private async shiftUsage(user: AuthUser, sub: Subscriber, kind: 'usage' | 'quota', key: string, action: string, meta: Prisma.InputJsonValue, change: (tx: Prisma.TransactionClient) => Promise<void>) {
     if (user.role === 'RESELLER') throw new ForbiddenException('Only an admin changes usage or quota');
-    return this.db.$transaction(async (tx) => {
-      await tx.voucherUsage.createMany({ data: [{ username: sub.username }], skipDuplicates: true });
-      const before = await tx.voucherUsage.findUniqueOrThrow({ where: { username: sub.username } });
-      await change(tx);
-      await this.audit.record({ tenantId: sub.tenantId, actor: user.id, action, entity: 'Subscriber', entityId: sub.id, meta: { ...(meta as object), before: { bytes: Number(before.closedOctets), seconds: before.closedSeconds } } }, tx);
-      return this.present(sub, tx);
-    });
+    const idempotencyKey = `${kind}:${sub.id}:${key}`;
+    const request = meta as Prisma.InputJsonObject;
+    const replay = async () => {
+      const prior = await this.db.subscriberUsageChange.findUnique({ where: { idempotencyKey } });
+      if (!prior) return null;
+      if (JSON.stringify(prior.request) !== JSON.stringify(request)) throw conflict(ErrorCode.IDEMPOTENCY_KEY_REUSED, `This Idempotency-Key was already used for a different ${kind} change`);
+      return { ...(await this.present(await this.db.subscriber.findUniqueOrThrow({ where: { id: sub.id } }), this.db)), replayed: true };
+    };
+    const prior = await replay();
+    if (prior) return prior;
+    try {
+      return await this.db.$transaction(async (tx) => {
+        // The key is claimed first: a concurrent retry fails on it before changing anything.
+        await tx.subscriberUsageChange.create({ data: { tenantId: sub.tenantId, subscriberId: sub.id, action: kind, request, idempotencyKey, createdBy: user.id } });
+        await tx.voucherUsage.createMany({ data: [{ username: sub.username }], skipDuplicates: true });
+        const before = await tx.voucherUsage.findUniqueOrThrow({ where: { username: sub.username } });
+        await change(tx);
+        await this.audit.record({ tenantId: sub.tenantId, actor: user.id, action, entity: 'Subscriber', entityId: sub.id, meta: { ...(meta as object), before: { bytes: Number(before.closedOctets), seconds: before.closedSeconds } } }, tx);
+        return this.present(sub, tx);
+      });
+    } catch (e) {
+      if (isUniqueViolation(e)) {
+        const replayed = await replay();
+        if (replayed) return replayed;
+      }
+      throw e;
+    }
   }
 
   // ---- balance and debt ----------------------------------------------------------------------------------------
