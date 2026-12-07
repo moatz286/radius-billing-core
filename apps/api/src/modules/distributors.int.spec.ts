@@ -10,7 +10,7 @@ describe.skipIf(!TEST_DB_URL)('distributor revenue log', () => {
   let r: { id: string; token: string };
   let n = 0;
   const key = () => `dist-key-${++n}-${Date.now()}`;
-  const today = () => new Date().toISOString().slice(0, 10);
+  const today = () => new Date(Date.now() + 2 * 3_600_000).toISOString().slice(0, 10); // the Khartoum day, which is ahead of UTC for two hours of each day
 
   beforeAll(async () => {
     t = await startTestApp('radius_api_distributors_test');

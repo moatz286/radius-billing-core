@@ -49,8 +49,10 @@ describe.skipIf(!TEST_DB_URL)('login attempts log', () => {
     expect((await get(adminA.token, `?username=${sub.username.toUpperCase()}`)).body.items).toHaveLength(5);
     expect((await get(adminA.token, `?username=${sub.username}&result=accepted`)).body.items).toHaveLength(2);
     expect((await get(adminA.token, `?username=${sub.username}&result=rejected`)).body.items).toHaveLength(3);
-    const today = new Date(Date.now() + 2 * 3_600_000).toISOString().slice(0, 10);
-    expect((await get(adminA.token, `?username=${sub.username}&from=${today}&to=${today}`)).body.items.length).toBeGreaterThan(0);
+    // Khartoum days; the attempts are minutes old, so in the first minutes of a day they belong to yesterday.
+    const day = (offset: number) => new Date(Date.now() + 2 * 3_600_000 + offset * 86_400_000).toISOString().slice(0, 10);
+    expect((await get(adminA.token, `?username=${sub.username}&from=${day(-1)}&to=${day(0)}`)).body.items).toHaveLength(5);
+    expect((await get(adminA.token, `?username=${sub.username}&from=${day(1)}`)).body.items).toEqual([]);
     expect((await get(adminA.token, `?username=${sub.username}&to=2020-01-01`)).body.items).toEqual([]);
     expect((await get(adminA.token, `?from=2026-12-05&to=2026-12-01`)).status).toBe(400);
     const p1 = (await get(adminA.token, `?username=${sub.username}&limit=2`)).body;

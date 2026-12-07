@@ -26,7 +26,7 @@ describe.skipIf(!TEST_DB_URL)('usage history, session history and top users', ()
   const session = (username: string, daysAgo: number, input: number, output: number, seconds = 600, nas = '10.0.0.1') =>
     t.db.$executeRawUnsafe(
       `INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, acctstarttime, acctupdatetime, acctstoptime, acctinputoctets, acctoutputoctets, acctsessiontime, acctterminatecause)
-       VALUES ($1, $1, $2, $3::inet, (((current_date AT TIME ZONE 'Africa/Khartoum')::date - $4::int)::timestamp + interval '12 hours') AT TIME ZONE 'Africa/Khartoum', now(), now(), $5, $6, $7, 'User-Request')`,
+       VALUES ($1, $1, $2, $3::inet, ((((now() AT TIME ZONE 'Africa/Khartoum')::date - $4::int)::timestamp + interval '12 hours') AT TIME ZONE 'Africa/Khartoum'), now(), now(), $5, $6, $7, 'User-Request')`,
       `us-${Math.random()}`, username, nas, daysAgo, input, output, seconds,
     );
   const day = (daysAgo: number) => new Date(Date.parse(`${khartoumToday()}T00:00:00Z`) - daysAgo * 86_400_000).toISOString().slice(0, 10);
