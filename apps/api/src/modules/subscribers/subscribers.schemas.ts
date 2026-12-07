@@ -47,7 +47,12 @@ export type UpdateSubscriber = z.infer<typeof updateSubscriberSchema>;
 
 /** A positive amount: what the customer paid in, or what they owe. */
 const amountSchema = moneySchema.refine((v) => Number(v) > 0, 'The amount must be more than zero');
-export const entrySchema = z.object({ amount: amountSchema, note: text(200).optional() });
+export const entrySchema = z.object({
+  amount: amountSchema,
+  note: text(200).optional(),
+  /** How a top-up was paid. Cash counts in the cashier's till; a transfer does not. (Ignored for a debt.) */
+  method: z.enum(['CASH', 'TRANSFER']).default('CASH'),
+});
 export type EntryBody = z.infer<typeof entrySchema>;
 
 export const ledgerSchema = pageSchema;
@@ -114,6 +119,7 @@ export const bulkSchema = z
     allowDebt: z.boolean().optional(),
     amount: amountSchema.optional(),
     note: text(200).optional(),
+    method: z.enum(['CASH', 'TRANSFER']).optional(),
   })
   .superRefine((v, ctx) => {
     const need = (ok: boolean, path: string, message: string) => ok || ctx.addIssue({ code: 'custom', path: [path], message });
@@ -124,3 +130,31 @@ export const bulkSchema = z
     if (v.action === 'addBalance' || v.action === 'addDebt') need(!!v.amount, 'amount', 'amount is required');
   });
 export type Bulk = z.infer<typeof bulkSchema>;
+
+const mib = z.number().int().min(0).max(100_000_000);
+const secs = z.number().int().min(0).max(100_000_000);
+const atLeastOne = (v: Record<string, unknown>) => Object.values(v).some((x) => typeof x === 'number');
+
+/** Consumption recorded by hand: what the customer already used (before moving here, a correction). Counts against this period's caps. */
+export const usageSchema = z
+  .object({ mode: z.enum(['add', 'set']).default('add'), usedMiB: mib.optional(), usedSeconds: secs.optional() })
+  .refine(atLeastOne, 'Give usedMiB or usedSeconds');
+export type UsageBody = z.infer<typeof usageSchema>;
+
+/** Extra data or time on top of the plan for the rest of this period (gone at the next renewal). */
+export const quotaSchema = z.object({ extraMiB: mib.optional(), extraSeconds: secs.optional() }).refine(atLeastOne, 'Give extraMiB or extraSeconds');
+export type QuotaBody = z.infer<typeof quotaSchema>;
+
+export const buyAddOnSchema = z
+  .object({
+    addOnId: z.uuid(),
+    tender: renewSchemaTender(),
+    payWith: z.literal('BALANCE').optional(),
+    allowDebt: z.boolean().default(false),
+  })
+  .refine((v) => !(v.payWith && v.tender), { path: ['tender'], message: 'Cash and the balance cannot both pay' });
+export type BuyAddOn = z.infer<typeof buyAddOnSchema>;
+
+function renewSchemaTender() {
+  return z.object({ method: z.literal('CASH'), received: z.union([z.number(), z.string()]).transform(String).pipe(z.string().regex(/^\d{1,12}(\.\d{1,2})?$/)) }).optional();
+}

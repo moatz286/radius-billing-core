@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatExpiration, planGroupRows } from './plan-rows.js';
+import { formatExpiration, planGroupRows, rateLimitOf } from './plan-rows.js';
 import { normalizeMac } from './provision.js';
 import { CODE_ALPHABET, generateCode, generateCodes } from './voucher-code.js';
 
@@ -66,5 +66,19 @@ describe('normalizeMac', () => {
   });
   it('rejects anything else', () => {
     expect(() => normalizeMac('aa:bb:cc')).toThrow(RangeError);
+  });
+});
+
+describe('rateLimitOf', () => {
+  const base = { simultaneousUse: 1, uptimeSeconds: null, dataMiB: null, downKbps: 2048, upKbps: 512, idleTimeout: null, interimInterval: 300 };
+  it('is up/down alone without a burst', () => {
+    expect(rateLimitOf(base)).toBe('512k/2048k');
+    expect(rateLimitOf({ ...base, burstDownKbps: null, burstUpKbps: null, burstThresholdDownKbps: null, burstThresholdUpKbps: null, burstTimeSeconds: null })).toBe('512k/2048k');
+  });
+  it('adds burst, threshold and time, each as up/down', () => {
+    expect(rateLimitOf({ ...base, burstDownKbps: 4096, burstUpKbps: 1024, burstThresholdDownKbps: 1500, burstThresholdUpKbps: 400, burstTimeSeconds: 10 })).toBe('512k/2048k 1024k/4096k 400k/1500k 10/10');
+  });
+  it('ignores a half-set burst rather than building a malformed limit', () => {
+    expect(rateLimitOf({ ...base, burstDownKbps: 4096 })).toBe('512k/2048k');
   });
 });

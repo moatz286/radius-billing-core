@@ -10,6 +10,22 @@ export interface PlanSpec {
   upKbps: number;
   idleTimeout: number | null;
   interimInterval: number;
+  /** MikroTik burst: above the plan speed for a short time. All five, or none. */
+  burstDownKbps?: number | null;
+  burstUpKbps?: number | null;
+  burstThresholdDownKbps?: number | null;
+  burstThresholdUpKbps?: number | null;
+  burstTimeSeconds?: number | null;
+}
+
+/**
+ * The Mikrotik-Rate-Limit value, "rx/tx [burst-rx/burst-tx threshold-rx/threshold-tx time/time]". rx is what the router
+ * receives from the client (the client's upload), so every pair reads up/down.
+ */
+export function rateLimitOf(p: PlanSpec): string {
+  const base = `${p.upKbps}k/${p.downKbps}k`;
+  if (p.burstDownKbps == null || p.burstUpKbps == null || p.burstThresholdDownKbps == null || p.burstThresholdUpKbps == null || p.burstTimeSeconds == null) return base;
+  return `${base} ${p.burstUpKbps}k/${p.burstDownKbps}k ${p.burstThresholdUpKbps}k/${p.burstThresholdDownKbps}k ${p.burstTimeSeconds}/${p.burstTimeSeconds}`;
 }
 
 export interface GroupRows {
@@ -40,7 +56,7 @@ export function planGroupRows(plan: PlanSpec): GroupRows {
   }
 
   const reply: RadiusRow[] = [
-    { attribute: ATTR.rateLimit, op: ':=', value: `${plan.upKbps}k/${plan.downKbps}k` },
+    { attribute: ATTR.rateLimit, op: ':=', value: rateLimitOf(plan) },
     { attribute: ATTR.interimInterval, op: ':=', value: String(plan.interimInterval) },
   ];
   if (plan.idleTimeout != null) {

@@ -9,3 +9,4 @@ export * from './voucher-batch.js';
 export * from './voucher-code.js';
 export * from './voucher-lifecycle.js';
 export * from './subscriber-policy.js';
+export * from './subscriber-quota.js';

@@ -155,22 +155,28 @@ model NasDevice {
 }
 
 model Plan {
-  id              String  @id @default(uuid()) @db.Uuid
-  tenantId        String  @db.Uuid
-  code            String
-  name            String
-  price           Decimal @db.Decimal(14, 2)
-  validitySeconds Int // wall-clock life, starts at first login
-  uptimeSeconds   Int? // total online time (Max-All-Session)
-  dataMiB         BigInt? // total data cap
-  downKbps        Int
-  upKbps          Int
-  simultaneousUse Int     @default(1)
-  macBind         Boolean @default(false)
-  idleTimeout     Int?
-  interimInterval Int     @default(300)
-  radiusGroup     String  @unique // e.g. plan_ab12cd34
-  isActive        Boolean @default(true)
+  id                     String  @id @default(uuid()) @db.Uuid
+  tenantId               String  @db.Uuid
+  code                   String
+  name                   String
+  price                  Decimal @db.Decimal(14, 2)
+  validitySeconds        Int // wall-clock life, starts at first login
+  uptimeSeconds          Int? // total online time (Max-All-Session)
+  dataMiB                BigInt? // total data cap
+  downKbps               Int
+  upKbps                 Int
+  simultaneousUse        Int     @default(1)
+  macBind                Boolean @default(false)
+  idleTimeout            Int?
+  interimInterval        Int     @default(300)
+  // Burst (MikroTik): above the plan speed for a short time. All five are set, or none (a CHECK in the database).
+  burstDownKbps          Int?
+  burstUpKbps            Int?
+  burstThresholdDownKbps Int?
+  burstThresholdUpKbps   Int?
+  burstTimeSeconds       Int?
+  radiusGroup            String  @unique // e.g. plan_ab12cd34
+  isActive               Boolean @default(true)
 
   @@unique([tenantId, code])
 }
@@ -604,6 +610,7 @@ enum SubscriberEntryKind {
   TOPUP // the customer paid in (credit)
   DEBT // an amount the customer owes was recorded
   RENEWAL // a renewal was paid from the balance
+  ADDON // an add-on package was paid from the balance
 }
 
 /// A subscriber's own ledger: every change of `balance`, append-only (corrections are new rows).
@@ -616,10 +623,28 @@ model SubscriberEntry {
   balanceAfter   Decimal             @db.Decimal(14, 2)
   note           String?
   transactionId  String?             @db.Uuid // the renewal this paid for
+  shiftId        String?             @db.Uuid // the cashier's open shift when money was taken in
+  method         String? // how a top-up was paid: CASH or TRANSFER
   idempotencyKey String              @unique
   createdBy      String?             @db.Uuid
   createdAt      DateTime            @default(now())
 
   @@index([subscriberId, createdAt])
   @@index([tenantId, createdAt])
+  @@index([shiftId])
+}
+
+/// Extra data and/or time a subscriber can buy on top of the plan during the current period (lost at the next renewal).
+model AddOn {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @db.Uuid
+  code         String
+  name         String
+  price        Decimal  @db.Decimal(14, 2)
+  extraMiB     Int?
+  extraSeconds Int?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  @@unique([tenantId, code])
 }

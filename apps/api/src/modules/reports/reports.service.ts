@@ -49,7 +49,7 @@ export class ReportsService {
   }
 
   /**
-   * Takings per Khartoum day: voucher sales and online sales, less refunds. A reseller sees what
+   * Takings per Khartoum day: voucher sales, online sales and subscription renewals and add-ons, less refunds. A reseller sees what
    * they spent. Top-ups and adjustments move a wallet but are not sales.
    */
   async sales(user: AuthUser, q: Range) {
@@ -71,7 +71,7 @@ export class ReportsService {
       FROM "Transaction" t
       WHERE t."tenantId" = ${tenantId}::uuid
         AND t.status = 'SUCCEEDED'
-        AND t.type IN ('VOUCHER_SALE', 'ONLINE_SALE', 'REFUND')
+        AND t.type IN ('VOUCHER_SALE', 'ONLINE_SALE', 'SUBSCRIPTION', 'REFUND')
         AND (${resellerId}::uuid IS NULL OR t."resellerId" = ${resellerId}::uuid)
         AND ((t."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Africa/Khartoum')::date BETWEEN ${from}::date AND ${to}::date
       GROUP BY 1 ORDER BY 1`;

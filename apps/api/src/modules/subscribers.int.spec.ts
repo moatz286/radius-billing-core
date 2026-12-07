@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { expireSubscribers, purgeExpiredSubscribers, suspendDebtors } from '@app/radius';
+import { enforceSubscriberQuota, expireSubscribers, purgeExpiredSubscribers, suspendDebtors } from '@app/radius';
 import { TEST_DB_URL, startTestApp, type TestApp } from '../testing/test-app.js';
 
 describe.skipIf(!TEST_DB_URL)('subscriber accounts', () => {
@@ -659,6 +659,81 @@ describe.skipIf(!TEST_DB_URL)('subscriber accounts', () => {
       expect(audit.meta).toMatchObject({ count: 1, usernames: [old.username] });
       await settings(adminC.token, { deleteExpired: { enabled: false } });
       expect((await purgeExpiredSubscribers(t.db)).deleted).toBe(0);
+    });
+  });
+
+  describe('usage and quota', () => {
+    const MIB = 1048576;
+    const one = async (planId = plan.id) => (await create(adminA.token, { planId })).body.subscriber;
+    const post = (token: string, id: string, path: 'usage' | 'quota', body: Record<string, unknown>) => t.call('POST', `/subscribers/${id}/${path}`, { token, body });
+    const openSession = (username: string, ip: string, octets: number, seconds = 600) =>
+      t.db.$executeRawUnsafe(
+        `INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, acctstarttime, acctupdatetime, acctinputoctets, acctoutputoctets, acctsessiontime) VALUES ($1, $1, $2, $3::inet, now() - interval '10 minutes', now() - interval '1 minute', $4, 0, $5)`,
+        `q-${Math.random()}`, username, ip, octets, seconds,
+      );
+
+    it('shows what is left of the plan caps', async () => {
+      const sub = await one(); // HOME: 1000 MiB, no time cap
+      expect(sub.quota).toEqual({
+        data: { capBytes: 1000 * MIB, usedBytes: 0, remainingBytes: 1000 * MIB },
+        time: { capSeconds: null, usedSeconds: 0, remainingSeconds: null },
+      });
+    });
+    it('adds consumption by hand, or sets it exactly, and the counters FreeRADIUS reads follow', async () => {
+      const sub = await one();
+      const added = await post(adminA.token, sub.id, 'usage', { usedMiB: 300 });
+      expect(added.status).toBe(201);
+      expect(added.body.quota.data).toMatchObject({ usedBytes: 300 * MIB, remainingBytes: 700 * MIB });
+      await post(adminA.token, sub.id, 'usage', { mode: 'add', usedMiB: 200, usedSeconds: 90 });
+      expect(await t.db.voucherUsage.findUniqueOrThrow({ where: { username: sub.username } })).toMatchObject({ closedOctets: BigInt(500 * MIB), closedSeconds: 90 });
+      const set = await post(adminA.token, sub.id, 'usage', { mode: 'set', usedMiB: 100 }); // seconds untouched
+      expect(set.body.quota.data.usedBytes).toBe(100 * MIB);
+      expect(await t.db.voucherUsage.findUniqueOrThrow({ where: { username: sub.username } })).toMatchObject({ closedOctets: BigInt(100 * MIB), closedSeconds: 90 });
+      const audit = await t.db.auditLog.findFirstOrThrow({ where: { entityId: sub.id, action: 'subscriber.usage' }, orderBy: { createdAt: 'desc' } });
+      expect(audit.meta).toMatchObject({ mode: 'set', usedMiB: 100, before: { bytes: 500 * MIB, seconds: 90 } });
+    });
+    it('grants extra quota that can exceed the cap, and a renewal takes it away again', async () => {
+      const sub = await one();
+      await post(adminA.token, sub.id, 'usage', { usedMiB: 900 });
+      const granted = await post(adminA.token, sub.id, 'quota', { extraMiB: 500 });
+      expect(granted.body.quota.data).toMatchObject({ usedBytes: 400 * MIB, remainingBytes: 600 * MIB });
+      const more = await post(adminA.token, sub.id, 'quota', { extraMiB: 1000 });
+      expect(more.body.quota.data).toMatchObject({ usedBytes: 0, remainingBytes: 1600 * MIB }); // 900 used, 1500 granted: more than the plan's 1000
+      await renew(adminA.token, sub.id);
+      expect((await t.call('GET', `/subscribers/${sub.id}`, { token: adminA.token })).body.quota.data).toMatchObject({ usedBytes: 0, remainingBytes: 1000 * MIB });
+    });
+    it('handles a time-capped plan', async () => {
+      const timed = await t.plan(adminA.token, { code: 'TIMED', price: '10', uptimeSeconds: 3600, dataMiB: null });
+      const sub = await one(timed.id);
+      const res = await post(adminA.token, sub.id, 'usage', { usedSeconds: 1000 });
+      expect(res.body.quota.time).toEqual({ capSeconds: 3600, usedSeconds: 1000, remainingSeconds: 2600 });
+      expect((await post(adminA.token, sub.id, 'quota', { extraSeconds: 600 })).body.quota.time.remainingSeconds).toBe(3200);
+    });
+    it('validates, is admin only, and stays inside the tenant', async () => {
+      const sub = await one();
+      for (const bad of [{}, { usedMiB: -1 }, { usedMiB: 1.5 }, { mode: 'multiply', usedMiB: 1 }]) expect((await post(adminA.token, sub.id, 'usage', bad)).status).toBe(400);
+      expect((await post(adminA.token, sub.id, 'quota', {})).status).toBe(400);
+      const r = await t.reseller({ tenantId: tenantA.id });
+      expect((await post(r.token, sub.id, 'usage', { usedMiB: 1 })).status).toBe(403);
+      expect((await post(r.token, sub.id, 'quota', { extraMiB: 1 })).status).toBe(403);
+      expect((await post(adminB.token, sub.id, 'usage', { usedMiB: 1 })).status).toBe(404);
+    });
+    it('disconnects a subscriber whose open session has used up the cap, and leaves the others alone', async () => {
+      const dev = await t.call('POST', '/nas', { token: adminA.token, body: { shortname: 'RQ', tunnelIp: '10.200.9.9', wgPublicKey: `${'G'.repeat(43)}=` } });
+      const over = await one();
+      const under = await one();
+      await post(adminA.token, over.id, 'usage', { usedMiB: 900 });
+      await openSession(over.username, dev.body.tunnelIp, 150 * MIB); // 900 closed + 150 open > 1000
+      await openSession(under.username, dev.body.tunnelIp, 150 * MIB); // 150 < 1000
+      const timed = await t.plan(adminA.token, { code: 'TIMED2', price: '10', uptimeSeconds: 3600, dataMiB: null });
+      const slow = await one(timed.id);
+      await post(adminA.token, slow.id, 'usage', { usedSeconds: 3000 });
+      await openSession(slow.username, dev.body.tunnelIp, 1, 700); // 3000 + 700 > 3600
+      expect((await enforceSubscriberQuota(t.db)).disconnected).toBe(2);
+      expect(await t.db.sessionCommand.count({ where: { username: over.username, reason: 'quota-exhausted' } })).toBe(1);
+      expect(await t.db.sessionCommand.count({ where: { username: slow.username, reason: 'quota-exhausted' } })).toBe(1);
+      expect(await t.db.sessionCommand.count({ where: { username: under.username, reason: 'quota-exhausted' } })).toBe(0);
+      expect((await enforceSubscriberQuota(t.db)).disconnected).toBe(0); // already waiting
     });
   });
 });

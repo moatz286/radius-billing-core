@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { DatabaseService } from '@app/database';
-import { purgeExpiredSubscribers, runVoucherLifecycle, suspendDebtors, type LifecycleReport } from '@app/radius';
+import { enforceSubscriberQuota, purgeExpiredSubscribers, runVoucherLifecycle, suspendDebtors, type LifecycleReport } from '@app/radius';
 import { parseLifecycleConfig } from './lifecycle-config.js';
 
 @Injectable()
@@ -25,6 +25,8 @@ export class VoucherLifecycleService {
     // The providers' own rules: once per run, not per round.
     const debt = await suspendDebtors(this.db);
     const purged = await purgeExpiredSubscribers(this.db);
+    const quota = await enforceSubscriberQuota(this.db);
+    if (quota.disconnected > 0) this.logger.log(`Subscribers: ${quota.disconnected} sessions ended, quota used up.`);
     if (debt.suspended > 0) this.logger.log(`Subscribers: ${debt.suspended} suspended for debt.`);
     if (purged.deleted > 0) this.logger.log(`Subscribers: ${purged.deleted} expired accounts deleted.`);
     if (total.activated + total.expired + total.depleted + total.subscribersExpired > 0) {

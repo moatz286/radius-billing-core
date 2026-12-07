@@ -25,6 +25,16 @@ const planFields = {
   isActive: z.boolean(),
 };
 
+/** MikroTik burst: the plan may go faster than its speed for `timeSeconds` while the average stays under the threshold. */
+export const burstSchema = z.object({
+  downKbps: z.number().int().min(8).max(10_000_000),
+  upKbps: z.number().int().min(8).max(10_000_000),
+  thresholdDownKbps: z.number().int().min(8).max(10_000_000),
+  thresholdUpKbps: z.number().int().min(8).max(10_000_000),
+  timeSeconds: z.number().int().min(1).max(3600),
+});
+export type Burst = z.infer<typeof burstSchema>;
+
 export const createPlanSchema = z.object({
   tenantId: z.uuid().optional(), // a super admin names the tenant; everyone else gets their own
   code: planFields.code,
@@ -39,12 +49,13 @@ export const createPlanSchema = z.object({
   macBind: planFields.macBind.default(false),
   idleTimeout: planFields.idleTimeout.default(null),
   interimInterval: planFields.interimInterval.default(300),
+  burst: burstSchema.nullable().default(null),
 });
 export type CreatePlan = z.infer<typeof createPlanSchema>;
 
 /** The plan code is fixed: it is how plans are referred to on printed material. */
 export const updatePlanSchema = z
-  .object({ ...planFields, code: z.never().optional() })
+  .object({ ...planFields, burst: burstSchema.nullable(), code: z.never().optional() })
   .omit({ code: true })
   .partial()
   .refine((v) => Object.keys(v).length > 0, 'Nothing to update');

@@ -12,18 +12,22 @@ import type { CloseShift, ListShifts, OpenShift } from './shifts.schemas.js';
 
 interface Totals {
   salesCount: number;
+  /** Subscription renewals and add-ons sold. */
+  subscriptionCount: number;
   vouchersSold: number;
   retailTotal: Decimal;
   walletCost: Decimal;
   refundCount: number;
   refunds: Decimal;
-  /** Cash taken for sales: what was handed over less the change given. */
+  /** Cash paid into customers' balances. */
+  topUps: Decimal;
+  /** Cash taken: for sales (what was handed over less the change given) and for balance top-ups. */
   cashTotal: Decimal;
   /** Retail value refunded for sales that had been paid in cash. */
   cashRefunds: Decimal;
 }
 
-const ZERO = (): Totals => ({ salesCount: 0, vouchersSold: 0, retailTotal: new Decimal(0), walletCost: new Decimal(0), refundCount: 0, refunds: new Decimal(0), cashTotal: new Decimal(0), cashRefunds: new Decimal(0) });
+const ZERO = (): Totals => ({ salesCount: 0, subscriptionCount: 0, topUps: new Decimal(0), vouchersSold: 0, retailTotal: new Decimal(0), walletCost: new Decimal(0), refundCount: 0, refunds: new Decimal(0), cashTotal: new Decimal(0), cashRefunds: new Decimal(0) });
 
 /**
  * A cashier's till session. Sales made while it is open link to it. Totals come from those sales; the
@@ -138,33 +142,46 @@ export class ShiftsService {
   private async totals(db: Pick<DatabaseService, '$queryRaw'>, ids: string[]): Promise<Map<string, Totals>> {
     const out = new Map<string, Totals>();
     if (ids.length === 0) return out;
-    const rows = await db.$queryRaw<{ id: string; sales: number; vouchers: number; retail: Decimal; wallet_cost: Decimal; refund_count: number; refunds: Decimal; cash: Decimal; cash_refunds: Decimal }[]>(Prisma.sql`
+    const rows = await db.$queryRaw<{ id: string; sales: number; subscriptions: number; vouchers: number; retail: Decimal; wallet_cost: Decimal; refund_count: number; refunds: Decimal; cash: Decimal; cash_refunds: Decimal }[]>(Prisma.sql`
       SELECT t."shiftId" AS id,
         (count(*) FILTER (WHERE t.type = 'VOUCHER_SALE'))::int AS sales,
+        (count(*) FILTER (WHERE t.type = 'SUBSCRIPTION'))::int AS subscriptions,
         (coalesce(sum((t.meta->>'quantity')::int) FILTER (WHERE t.type = 'VOUCHER_SALE'), 0))::int AS vouchers,
-        coalesce(sum((t.meta->>'retailTotal')::numeric) FILTER (WHERE t.type = 'VOUCHER_SALE'), 0) AS retail,
-        coalesce(sum((t.meta->>'walletCost')::numeric) FILTER (WHERE t.type = 'VOUCHER_SALE'), 0) AS wallet_cost,
+        coalesce(sum((t.meta->>'retailTotal')::numeric) FILTER (WHERE t.type IN ('VOUCHER_SALE', 'SUBSCRIPTION')), 0) AS retail,
+        coalesce(sum((t.meta->>'walletCost')::numeric) FILTER (WHERE t.type IN ('VOUCHER_SALE', 'SUBSCRIPTION')), 0) AS wallet_cost,
         (count(*) FILTER (WHERE t.type = 'REFUND'))::int AS refund_count,
         coalesce(sum((t.meta->>'retailRefunded')::numeric) FILTER (WHERE t.type = 'REFUND'), 0) AS refunds,
         coalesce(sum((t.meta->'tender'->>'received')::numeric - (t.meta->'tender'->>'change')::numeric)
-                 FILTER (WHERE t.type = 'VOUCHER_SALE' AND t.meta->'tender'->>'method' = 'CASH'), 0) AS cash,
+                 FILTER (WHERE t.type IN ('VOUCHER_SALE', 'SUBSCRIPTION') AND t.meta->'tender'->>'method' = 'CASH'), 0) AS cash,
         coalesce(sum((t.meta->>'retailRefunded')::numeric) FILTER (WHERE t.type = 'REFUND' AND EXISTS (
           SELECT 1 FROM "Transaction" s WHERE s.id = (t.meta->>'refundOf')::uuid AND s.meta->'tender'->>'method' = 'CASH')), 0) AS cash_refunds
       FROM "Transaction" t
       WHERE t."shiftId" IN (${Prisma.join(ids.map((i) => Prisma.sql`${i}::uuid`))}) AND t.status = 'SUCCEEDED'
       GROUP BY t."shiftId"`);
+    const topUps = await db.$queryRaw<{ id: string; cash: Decimal }[]>(Prisma.sql`
+      SELECT e."shiftId" AS id, sum(e.amount) AS cash
+      FROM "SubscriberEntry" e
+      WHERE e."shiftId" IN (${Prisma.join(ids.map((i) => Prisma.sql`${i}::uuid`))}) AND e.kind = 'TOPUP' AND e.method = 'CASH'
+      GROUP BY e."shiftId"`);
+    const topUpOf = new Map(topUps.map((r) => [r.id, new Decimal(r.cash)]));
     for (const r of rows) {
+      const topUp = topUpOf.get(r.id) ?? new Decimal(0);
       out.set(r.id, {
         salesCount: r.sales,
+        subscriptionCount: r.subscriptions,
+        topUps: topUp,
         vouchersSold: r.vouchers,
         retailTotal: new Decimal(r.retail),
         walletCost: new Decimal(r.wallet_cost),
         refundCount: r.refund_count,
         refunds: new Decimal(r.refunds),
-        cashTotal: new Decimal(r.cash),
+        cashTotal: new Decimal(r.cash).plus(topUp),
         cashRefunds: new Decimal(r.cash_refunds),
       });
+      topUpOf.delete(r.id);
     }
+    // A shift that only took top-ups has no ledger rows at all.
+    for (const [id, topUp] of topUpOf) out.set(id, { ...ZERO(), topUps: topUp, cashTotal: topUp });
     return out;
   }
 
@@ -188,11 +205,13 @@ export class ShiftsService {
         openingFloat: fmt(s.openingFloat),
         totals: {
           salesCount: t.salesCount,
+          subscriptionCount: t.subscriptionCount,
           vouchersSold: t.vouchersSold,
           retailTotal: fmt(t.retailTotal),
           walletCost: fmt(t.walletCost),
           refundCount: t.refundCount,
           refunds: fmt(t.refunds),
+          topUps: fmt(t.topUps),
           cashTotal: fmt(t.cashTotal),
           cashRefunds: fmt(t.cashRefunds),
         },

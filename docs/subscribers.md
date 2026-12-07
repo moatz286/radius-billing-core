@@ -34,6 +34,9 @@ admin (the whole tenant; direct sales). Locking, deleting and changing a plan wi
 | `POST /subscribers/:id/balance` | `{ "amount": "500", "note"? }` + `Idempotency-Key`: the customer paid in (a reseller for their own customers) |
 | `POST /subscribers/:id/debt` | admin, same body: an amount the customer owes |
 | `GET /subscribers/:id/ledger` | the subscriber's own ledger, newest first: `{ balance, items, nextCursor }` |
+| `POST /subscribers/:id/usage` | admin: record consumption by hand, `{ "mode": "add"\|"set", "usedMiB"?, "usedSeconds"? }` |
+| `POST /subscribers/:id/quota` | admin: grant extra for the rest of this period, `{ "extraMiB"?, "extraSeconds"? }` |
+| `POST /subscribers/:id/addons` | buy an add-on package (needs `Idempotency-Key`), see below |
 | `POST /subscribers/bulk` | one action over many subscribers, see below |
 | `POST /subscribers/:id/renew` | buy more time |
 | `POST /subscribers/:id/password` | `{ "password"? }` → a new one, shown only in this response |
@@ -71,6 +74,28 @@ admin (the whole tenant; direct sales). Locking, deleting and changing a plan wi
 - The ledger row is `SUBSCRIPTION` (`GET /transactions?type=SUBSCRIPTION`), linked to the subscriber and the cashier's open shift, so shifts count it.
   There is no refund for a renewal yet.
 
+## Usage and quota
+
+Every subscriber response carries `quota`: what is left of the plan's caps for this period (usage counts **finished** sessions; `null` where the plan has no cap):
+```json
+"quota": { "data": { "capBytes": 1048576000, "usedBytes": 314572800, "remainingBytes": 734003200 },
+           "time": { "capSeconds": null, "usedSeconds": 5400, "remainingSeconds": null } }
+```
+- `POST …/usage` records consumption the system did not see (a customer moved here, a correction). `add` adds to what is counted, `set` replaces the figure you give (the other is left alone).
+- `POST …/quota` grants extra data or time **on top of the plan**, by lowering what counts as used, so `remainingBytes` can exceed `capBytes`. It lasts until the next renewal, which starts a fresh period.
+- Both are admin only, audited with the figures before the change, and **not idempotent**: a repeated request adds again.
+- Online subscribers who use up a cap are disconnected by the job-worker (every minute), counting what their open session has used so far; the next login is refused by FreeRADIUS until a renewal or a grant.
+
+## Add-on packages
+
+Extra data and/or time a subscriber buys **on top of the plan** during the current period (the plan's own cap is unchanged; the extra is gone at the next renewal).
+
+- `POST /addons` (admin) `{ "code": "GB5", "name": "5 GB", "price": "300", "extraMiB": 5120, "extraSeconds": null }`: at least one of `extraMiB` and `extraSeconds`.
+  `GET /addons` (`active=true\|false`; a reseller sees only the active ones), `PATCH /addons/:id` (`name`, `price`, `extraMiB`, `extraSeconds`, `isActive`). The code is fixed. Switch one off with `isActive: false`; there is no delete, so past sales stay readable.
+- `POST /subscribers/:id/addons` `{ "addOnId": "…", "tender"?, "payWith"?: "BALANCE", "allowDebt"? }` + `Idempotency-Key` → 201
+  `{ addOn, subscriber, transactionId, total, retailTotal, tender, balance, shiftId }`. Paid exactly like a renewal (reseller wallet at their discount, an admin directly, cash with change, or the customer's balance), and appears in the
+  subscriber's `renewals` and ledger (`kind: "ADDON"`). Only an `ACTIVE` subscriber can buy one (409 `SUBSCRIBER_NOT_ACTIVE`: renew first). A retry with the same key returns the first result with `"replayed": true`.
+
 ## Balance and debt
 
 Every subscriber has a `balance` (a money string): **positive is credit** the customer paid in, **negative is debt** they owe.
@@ -83,7 +108,9 @@ Every subscriber has a `balance` (a money string): **positive is credit** the cu
   the balance goes negative by the shortfall. A reseller's wallet is charged the same either way (their cost), the balance is only between the reseller and the customer.
 - Every change is a ledger row (`TOPUP`, `DEBT`, `RENEWAL` with `transactionId`), written in the same transaction as the balance, and rows are never edited or deleted.
   A retried request with the same `Idempotency-Key` returns the first result with `"replayed": true`; the same key with another amount is 409 `IDEMPOTENCY_KEY_REUSED`.
-- Money paid in as a top-up is **not yet counted in cashier shift totals**, and subscription sales are not yet in `/reports` revenue.
+- `POST …/balance` also takes `"method": "CASH"` (the default) or `"TRANSFER"`. A **cash** top-up taken while the cashier has a shift open counts in that shift's `cashTotal` (and `topUps`),
+  so the till reconciles; a transfer does not. A renewal or add-on paid in cash with `tender` counts the same way; one paid `BALANCE` is not cash.
+- Subscription renewals and add-ons are takings in `/reports/sales` and `/reports/summary`, like voucher sales.
 
 ## Bulk actions: `POST /subscribers/bulk`
 

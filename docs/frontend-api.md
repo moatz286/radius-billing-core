@@ -34,6 +34,7 @@ Every error is `{ "statusCode": 409, "error": "Conflict", "message": "…English
 | `SUBSCRIBER_USERNAME_TAKEN` | 409 | the username is used by a subscriber or a voucher | |
 | `SUBSCRIBER_DISABLED` | 409 | renewing a disabled subscriber | |
 | `SUBSCRIBER_ONLINE` | 409 | deleting a subscriber who is online | |
+| `SUBSCRIBER_NOT_ACTIVE` | 409 | buying an add-on for a subscriber who is not active | |
 | `SUBSCRIBER_BALANCE_INSUFFICIENT` | 402 | renewing from a balance that does not cover it (without `allowDebt`) | `available`, `retailTotal` |
 
 New codes may be added; existing ones are not renamed.
@@ -112,11 +113,12 @@ A user has at most one open shift. Sales made while it is open link to it. All m
 { "id": "…", "status": "CLOSED", "openedAt": "…", "closedAt": "…", "notes": null,
   "cashier": { "id": "…", "email": "kiosk@x.test", "resellerName": "Kiosk One" },
   "openingFloat": "1000.00",
-  "totals": { "salesCount": 1, "vouchersSold": 2, "retailTotal": "2000.00", "walletCost": "1800.00",
-              "refundCount": 0, "refunds": "0.00", "cashTotal": "2000.00", "cashRefunds": "0.00" },
+  "totals": { "salesCount": 1, "subscriptionCount": 0, "vouchersSold": 2, "retailTotal": "2000.00", "walletCost": "1800.00",
+              "refundCount": 0, "refunds": "0.00", "topUps": "0.00", "cashTotal": "2000.00", "cashRefunds": "0.00" },
   "expectedCash": "3000.00", "countedCash": "2950.00", "variance": "-50.00" }
 ```
-- `retailTotal` is what customers were charged; `walletCost` what the sales cost the wallet (`"0.00"` for an admin).
+- `retailTotal` is what customers were charged for voucher sales **and subscription renewals and add-ons**; `walletCost` what they cost the wallet (`"0.00"` for an admin).
+  `salesCount` counts voucher sales, `subscriptionCount` renewals and add-ons, `vouchersSold` the vouchers. `topUps` is cash paid into subscribers' balances during the shift, and `cashTotal` includes it.
 - `refunds` is the retail value refunded for sales of this shift; `cashTotal` is cash taken (handed over less change)
   and `cashRefunds` the part of the refunds that were cash sales.
 - `expectedCash` = `openingFloat + cashTotal - cashRefunds`. While open it is live; at close it is **frozen**. A refund
@@ -180,3 +182,24 @@ See `devices.md`: `GET /nas` (with `status` and `q`), `GET /nas/summary`, `POST 
 ## Subscribers
 
 See `subscribers.md`: customers with a standing PPPoE or hotspot login, renewed with `POST /subscribers/:id/renew`, with a balance and debt, bulk actions and the provider's policies (`/settings/subscribers`).
+
+## Login attempts
+
+`GET /logs/logins` (any signed-in user; a reseller sees only their own customers): every attempt FreeRADIUS answered, newest first.
+Query: `username` (a voucher code in any case, or a subscriber's name), `result` = `accepted` | `rejected`, `from`/`to` (Khartoum days), `limit`, `cursor`, `tenantId` (super admin).
+```json
+{ "items": [ { "id": "812", "username": "ali.home", "accepted": false, "at": "…", "mac": "AA:BB:CC:00:00:01", "device": "pppoe-in1",
+               "account": { "kind": "SUBSCRIBER", "status": "EXPIRED", "planCode": "HOME" } } ], "nextCursor": "790" }
+```
+`account` is what the name belongs to **now** (`VOUCHER` or `SUBSCRIBER`, its status, its plan), which usually explains a rejection; `null` for a name that belongs to nobody.
+- The attempted password is **not stored and never returned**. (FreeRADIUS used to log it in clear text; it no longer does, and existing rows were cleared.)
+- An attempt for a name that belongs to no one cannot be tied to a provider, so a tenant does not see those: only a super admin does.
+
+## Plans: burst
+
+A plan (`POST /plans`, `PATCH /plans/:id`, and every plan returned) has an optional MikroTik **burst**: the connection may go faster than the plan speed for a short time.
+```json
+"burst": { "downKbps": 4096, "upKbps": 1024, "thresholdDownKbps": 1500, "thresholdUpKbps": 400, "timeSeconds": 10 }
+```
+`null` means no burst. All five values are required together; the burst speed may not be lower than the plan speed (400), and a threshold may not be higher than its burst speed (400).
+`PATCH` with `"burst": null` removes it. Changing a burst, like changing a speed, updates sessions already online.

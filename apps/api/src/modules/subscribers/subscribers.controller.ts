@@ -6,8 +6,8 @@ import { AccessPolicy } from '../../common/access.policy.js';
 import { requireIdempotencyKey } from '../../common/idempotency.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import {
-  bulkSchema, createSubscriberSchema, entrySchema, expirySchema, ledgerSchema, listSubscribersSchema, passwordBodySchema, renewSchema, summarySubscribersSchema, updateSubscriberSchema,
-  type Bulk, type CreateSubscriber, type EntryBody, type LedgerQuery, type SetExpiry, type ListSubscribers, type PasswordBody, type Renew, type SummarySubscribers, type UpdateSubscriber,
+  bulkSchema, buyAddOnSchema, createSubscriberSchema, entrySchema, expirySchema, ledgerSchema, quotaSchema, usageSchema, listSubscribersSchema, passwordBodySchema, renewSchema, summarySubscribersSchema, updateSubscriberSchema,
+  type Bulk, type BuyAddOn, type CreateSubscriber, type EntryBody, type LedgerQuery, type QuotaBody, type SetExpiry, type UsageBody, type ListSubscribers, type PasswordBody, type Renew, type SummarySubscribers, type UpdateSubscriber,
 } from './subscribers.schemas.js';
 import { SubscribersService } from './subscribers.service.js';
 
@@ -61,6 +61,13 @@ export class SubscribersController {
     return this.subscribers.renew(user, id, body, requireIdempotencyKey(key));
   }
 
+  /** Buy an add-on package (extra data or time for the rest of this period). */
+  @Can(AccessPolicy, 'seller')
+  @Post(':id/addons')
+  buyAddOn(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Headers('idempotency-key') key: string | undefined, @Body({ schema: buyAddOnSchema }) body: BuyAddOn) {
+    return this.subscribers.buyAddOn(user, id, body, requireIdempotencyKey(key));
+  }
+
   /** The customer paid in. */
   @Can(AccessPolicy, 'seller')
   @Post(':id/balance')
@@ -91,6 +98,20 @@ export class SubscribersController {
   @Post(':id/debt')
   addDebt(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Headers('idempotency-key') key: string | undefined, @Body({ schema: entrySchema }) body: EntryBody) {
     return this.subscribers.addDebt(user, id, body, requireIdempotencyKey(key));
+  }
+
+  /** Record consumption by hand (add, or set an exact figure). */
+  @Can(AccessPolicy, 'tenantAdmin')
+  @Post(':id/usage')
+  usage(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Body({ schema: usageSchema }) body: UsageBody) {
+    return this.subscribers.adjustUsage(user, id, body);
+  }
+
+  /** Grant extra data or time for the rest of this period. */
+  @Can(AccessPolicy, 'tenantAdmin')
+  @Post(':id/quota')
+  quota(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Body({ schema: quotaSchema }) body: QuotaBody) {
+    return this.subscribers.grantQuota(user, id, body);
   }
 
   @Can(AccessPolicy, 'tenantAdmin')

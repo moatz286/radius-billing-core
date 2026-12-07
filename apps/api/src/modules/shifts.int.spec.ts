@@ -81,7 +81,7 @@ describe.skipIf(!TEST_DB_URL)('cashier shifts', () => {
       expect(a.body.shiftId).toBe(shift.id);
       expect((await t.db.transaction.findUniqueOrThrow({ where: { id: b.body.transactionId } })).shiftId).toBe(shift.id);
       const now = (await t.call('GET', `/pos/shifts/${shift.id}`, { token: c.token })).body;
-      expect(now.totals).toEqual({ salesCount: 2, vouchersSold: 3, retailTotal: '3000.00', walletCost: '2700.00', refundCount: 0, refunds: '0.00', cashTotal: '2000.00', cashRefunds: '0.00' });
+      expect(now.totals).toEqual({ salesCount: 2, subscriptionCount: 0, topUps: '0.00', vouchersSold: 3, retailTotal: '3000.00', walletCost: '2700.00', refundCount: 0, refunds: '0.00', cashTotal: '2000.00', cashRefunds: '0.00' });
       expect(now.expectedCash).toBe('2500.00'); // 500 float + 2000 cash
     });
     it('counts a retried sale once', async () => {
