@@ -72,7 +72,7 @@ async function tenantsWith(db: PrismaClient, key: 'stopDebtors' | 'deleteExpired
 export async function previewSubscriberPolicy(db: PrismaClient, tenantId: string, policy: SubscriberPolicy, now = new Date()) {
   const debtCutoff = new Date(now.getTime() - policy.stopDebtors.afterDays * 86_400_000);
   const [toSuspend, toDelete] = await Promise.all([
-    db.subscriber.count({ where: { tenantId, status: { not: 'DISABLED' }, balance: { lt: 0 }, debtSince: { lte: debtCutoff } } }),
+    db.subscriber.count({ where: { tenantId, status: { notIn: ['DISABLED', 'TRASHED'] }, balance: { lt: 0 }, debtSince: { lte: debtCutoff } } }),
     db.subscriber.count({ where: { tenantId, status: 'EXPIRED', balance: { gte: 0 }, expiresAt: { lt: subtractMonths(now, policy.deleteExpired.afterMonths) } } }),
   ]);
   return { wouldSuspend: toSuspend, wouldDelete: toDelete };
@@ -85,7 +85,7 @@ export async function suspendDebtors(db: PrismaClient, o: PolicyOptions = {}): P
   for (const tenant of await tenantsWith(db, 'stopDebtors')) {
     const cutoff = new Date(now.getTime() - tenant.policy.stopDebtors.afterDays * 86_400_000);
     const due = await db.subscriber.findMany({
-      where: { tenantId: tenant.id, status: { not: 'DISABLED' }, balance: { lt: 0 }, debtSince: { lte: cutoff } },
+      where: { tenantId: tenant.id, status: { notIn: ['DISABLED', 'TRASHED'] }, balance: { lt: 0 }, debtSince: { lte: cutoff } },
       select: { id: true, username: true },
       orderBy: { debtSince: 'asc' },
       take: o.batchSize ?? 200,
@@ -93,7 +93,7 @@ export async function suspendDebtors(db: PrismaClient, o: PolicyOptions = {}): P
     if (due.length === 0) continue;
     suspended += await db.$transaction(async (tx) => {
       const { count } = await tx.subscriber.updateMany({
-        where: { id: { in: due.map((s) => s.id) }, status: { not: 'DISABLED' }, balance: { lt: 0 }, debtSince: { lte: cutoff } },
+        where: { id: { in: due.map((s) => s.id) }, status: { notIn: ['DISABLED', 'TRASHED'] }, balance: { lt: 0 }, debtSince: { lte: cutoff } },
         data: { status: 'DISABLED', disabledReason: 'DEBT' },
       });
       const names = due.map((s) => s.username);
@@ -127,4 +127,23 @@ export async function purgeExpiredSubscribers(db: PrismaClient, o: PolicyOptions
     });
   }
   return { deleted };
+}
+
+/** How long a deleted subscriber stays restorable. */
+export const TRASH_RETENTION_DAYS = 30;
+
+/** Permanently removes what has been in the trash longer than the retention. The ledgers and the accounting history stay. */
+export async function purgeTrash(db: PrismaClient, o: PolicyOptions = {}): Promise<{ deleted: number }> {
+  const now = o.now ?? new Date();
+  const cutoff = new Date(now.getTime() - TRASH_RETENTION_DAYS * 86_400_000);
+  const old = await db.subscriber.findMany({ where: { status: 'TRASHED', trashedAt: { lt: cutoff } }, select: { id: true, username: true, tenantId: true }, orderBy: { trashedAt: 'asc' }, take: o.batchSize ?? 200 });
+  if (old.length === 0) return { deleted: 0 };
+  return db.$transaction(async (tx) => {
+    const { count } = await tx.subscriber.deleteMany({ where: { id: { in: old.map((s) => s.id) }, status: 'TRASHED', trashedAt: { lt: cutoff } } });
+    await deprovisionVouchers(tx, old.map((s) => s.username));
+    for (const tenantId of new Set(old.map((s) => s.tenantId))) {
+      await tx.auditLog.create({ data: { tenantId, actor: 'system', action: 'subscriber.purge-trash', entity: 'Tenant', entityId: tenantId, meta: { count: old.filter((s) => s.tenantId === tenantId).length, retentionDays: TRASH_RETENTION_DAYS } } });
+    }
+    return { deleted: count };
+  });
 }

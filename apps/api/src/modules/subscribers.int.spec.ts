@@ -192,7 +192,7 @@ describe.skipIf(!TEST_DB_URL)('subscriber accounts', () => {
       expect((await login(username)).reply).toEqual([]);
       expect((await t.call('PATCH', `/subscribers/${id}`, { token: adminA.token, body: {} })).status).toBe(400);
     });
-    it('deletes only when offline, and removes the login', async () => {
+    it('deletes only when offline, and moves it to the trash with the login closed', async () => {
       const dev = await t.call('POST', '/nas', { token: adminA.token, body: { shortname: 'R2', tunnelIp: '10.200.9.3', wgPublicKey: `${'C'.repeat(43)}=` } });
       const { id, username } = (await create(adminA.token)).body.subscriber;
       await accounting(username, dev.body.tunnelIp);
@@ -202,9 +202,8 @@ describe.skipIf(!TEST_DB_URL)('subscriber accounts', () => {
       const q = await t.call('POST', `/subscribers/${id}/disconnect`, { token: adminA.token });
       expect(q.body.queued).toBe(1);
       await t.db.$executeRawUnsafe(`UPDATE radacct SET acctstoptime = now() WHERE username = $1`, username);
-      expect((await t.call('DELETE', `/subscribers/${id}`, { token: adminA.token })).body).toEqual({ deleted: true });
-      const l = await login(username);
-      expect([l.check.length, l.groups.length]).toEqual([0, 0]);
+      expect((await t.call('DELETE', `/subscribers/${id}`, { token: adminA.token })).body).toEqual({ deleted: true, inTrash: true });
+      expect((await login(username)).check.find((r) => r.attribute === 'Auth-Type')?.value).toBe('Reject');
       expect((await t.call('GET', `/subscribers/${id}`, { token: adminA.token })).status).toBe(404);
       expect(await t.db.transaction.count({ where: { subscriberId: id } })).toBe(1); // the ledger stays
     });
@@ -368,7 +367,7 @@ describe.skipIf(!TEST_DB_URL)('subscriber accounts', () => {
       const res = await bulk(adminA.token, { action: 'delete', ids: [gone.id, busy.id] });
       expect(res.body).toMatchObject({ succeeded: 1, failed: 1 });
       expect(res.body.results.find((r: any) => r.id === busy.id).code).toBe('SUBSCRIBER_ONLINE');
-      expect(await t.db.subscriber.count({ where: { id: gone.id } })).toBe(0);
+      expect((await t.db.subscriber.findUniqueOrThrow({ where: { id: gone.id } })).status).toBe('TRASHED');
     });
     it('selects by the list filters, and refuses more than 500', async () => {
       const tag = `bf${Date.now() % 100000}`;

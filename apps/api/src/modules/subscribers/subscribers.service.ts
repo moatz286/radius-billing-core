@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto';
 import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService, Prisma, type Plan, type Subscriber, type SubscriberEntryKind } from '@app/database';
-import { alignToHour, blockVouchers, deprovisionVouchers, enqueueDisconnects, provisionSubscriber, readSubscriberPolicy, resetUsage, setExpiration, setMac, setStaticIp, setSubscriberGroup, setSubscriberPassword, unblockVouchers } from '@app/radius';
+import { TRASH_RETENTION_DAYS, alignToHour, blockVouchers, deprovisionVouchers, enqueueDisconnects, provisionSubscriber, readSubscriberPolicy, resetUsage, setExpiration, setMac, setStaticIp, setSubscriberGroup, setSubscriberPassword, unblockVouchers } from '@app/radius';
 import { CodedHttpException, ErrorCode, conflict } from '../../common/api-error.js';
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { Decimal, fmt, saleTotal } from '../../common/money.js';
@@ -11,7 +11,7 @@ import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { PlansService } from '../plans/plans.service.js';
 import { InsufficientFundsException } from '../wallet/wallet.service.js';
-import { BULK_MAX, type Bulk, type CreateSubscriber, type BuyAddOn, type EntryBody, type LedgerQuery, type QuotaBody, type UsageBody, type ListSubscribers, type PasswordBody, type Renew, type SetExpiry, type SummarySubscribers, type UpdateSubscriber } from './subscribers.schemas.js';
+import { BULK_MAX, type Bulk, type CreateSubscriber, type BuyAddOn, type EntryBody, type LedgerQuery, type QuotaBody, type UsageBody, type ListSubscribers, type PasswordBody, type Renew, type SetExpiry, type SummarySubscribers, type TrashAction, type TrashList, type UpdateSubscriber } from './subscribers.schemas.js';
 
 const DAY_MS = 86_400_000;
 const ONLINE_WINDOW = "interval '2 hours'";
@@ -78,6 +78,7 @@ export function presentSubscriber(s: Subscriber, names?: Names, now = new Date()
     /** Whole days until the paid period ends (0 on the last day, negative once past); null before the first activation. */
     daysLeft: s.expiresAt ? Math.ceil((s.expiresAt.getTime() - now.getTime()) / DAY_MS) : null,
     createdAt: s.createdAt,
+    ...(s.trashedAt && { trashedAt: s.trashedAt }),
     ...(live && { online: live.online, usage: { seconds: live.seconds, bytes: Number(live.octets), lastSessionAt: live.lastSessionAt }, quota: quotaOf(names?.plans.get(s.planId), live) }),
   };
 }
@@ -311,8 +312,9 @@ export class SubscribersService {
 
   // ---- read --------------------------------------------------------------------------------------------------
 
-  private visible(user: AuthUser, tenantId?: string): Prisma.SubscriberWhereInput {
-    const where: Prisma.SubscriberWhereInput = user.role === 'SUPER_ADMIN' && !tenantId ? {} : { tenantId: tenantScope(user, tenantId) };
+  /** The live subscribers, or with `trashed` the ones in the trash. */
+  private visible(user: AuthUser, tenantId?: string, trashed = false): Prisma.SubscriberWhereInput {
+    const where: Prisma.SubscriberWhereInput = { ...(user.role === 'SUPER_ADMIN' && !tenantId ? {} : { tenantId: tenantScope(user, tenantId) }), status: trashed ? 'TRASHED' : { not: 'TRASHED' } };
     const own = resellerScope(user);
     if (own) where.resellerId = own;
     return where;
@@ -364,16 +366,17 @@ export class SubscribersService {
   /** Counts for the header of the subscribers screen. */
   async summary(user: AuthUser, q: SummarySubscribers) {
     const where = this.visible(user, q.tenantId);
-    const [byStatus, expiringSoon, onlineNames, owed, credit] = await Promise.all([
+    const [byStatus, expiringSoon, onlineNames, owed, credit, trashed] = await Promise.all([
       this.db.subscriber.groupBy({ by: ['status'], where, _count: { _all: true } }),
       this.db.subscriber.count({ where: { ...where, status: 'ACTIVE', expiresAt: { gt: new Date(), lte: new Date(Date.now() + 3 * DAY_MS) } } }),
       this.onlineUsernames(where),
       this.db.subscriber.aggregate({ where: { ...where, balance: { lt: 0 } }, _sum: { balance: true }, _count: { _all: true } }),
       this.db.subscriber.aggregate({ where: { ...where, balance: { gt: 0 } }, _sum: { balance: true } }),
+      this.db.subscriber.count({ where: { ...where, status: 'TRASHED' } }),
     ]);
     const count = (s: string) => byStatus.find((b) => b.status === s)?._count._all ?? 0;
     const counts = { pending: count('PENDING'), active: count('ACTIVE'), expired: count('EXPIRED'), disabled: count('DISABLED') };
-    return { total: counts.pending + counts.active + counts.expired + counts.disabled, ...counts, online: onlineNames.length, expiringIn3Days: expiringSoon, debtors: owed._count._all, totalDebt: (owed._sum.balance ?? new Decimal(0)).negated().toFixed(2), totalCredit: (credit._sum.balance ?? new Decimal(0)).toFixed(2) };
+    return { total: counts.pending + counts.active + counts.expired + counts.disabled, ...counts, online: onlineNames.length, expiringIn3Days: expiringSoon, debtors: owed._count._all, totalDebt: (owed._sum.balance ?? new Decimal(0)).negated().toFixed(2), totalCredit: (credit._sum.balance ?? new Decimal(0)).toFixed(2), inTrash: trashed };
   }
 
   async get(user: AuthUser, id: string) {
@@ -486,17 +489,79 @@ export class SubscribersService {
     return { queued };
   }
 
-  /** Removes the subscriber and its login. Refused while online; the ledger and the accounting history stay. */
+  /** Moves the subscriber to the trash: the login is closed at once, and it can be restored for 30 days. Refused while online. */
   async remove(user: AuthUser, id: string) {
     const sub = await this.find(user, id);
     const [live] = await this.liveFor([sub.username], this.db);
     if (live?.online) throw conflict(ErrorCode.SUBSCRIBER_ONLINE, 'This subscriber is online; disconnect first');
     await this.db.$transaction(async (tx) => {
-      await tx.subscriber.delete({ where: { id } });
-      await deprovisionVouchers(tx, [sub.username]);
+      await tx.subscriber.update({ where: { id }, data: { status: 'TRASHED', trashedAt: new Date(), trashedBy: user.id } });
+      await blockVouchers(tx, [sub.username]);
       await this.audit.record({ tenantId: sub.tenantId, actor: user.id, action: 'subscriber.delete', entity: 'Subscriber', entityId: id, meta: { username: sub.username } }, tx);
     });
-    return { deleted: true };
+    return { deleted: true, inTrash: true };
+  }
+
+  // ---- trash -------------------------------------------------------------------------------------------------
+
+  /** What was deleted and can still come back, newest first. */
+  async trash(user: AuthUser, q: TrashList) {
+    const where = this.visible(user, q.tenantId, true);
+    if (q.q) where.OR = [{ username: { contains: q.q.toLowerCase() } }, { fullName: { contains: q.q, mode: 'insensitive' } }, { phone: { contains: q.q } }];
+    const rows = await this.db.subscriber.findMany({ where, orderBy: [{ trashedAt: 'desc' }, { id: 'desc' }], take: q.limit + 1, ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}) });
+    const page = pageOf(rows, q.limit);
+    const names = await this.namesFor(page.items, this.db);
+    const now = new Date();
+    return { retentionDays: TRASH_RETENTION_DAYS, items: page.items.map((s) => ({ ...presentSubscriber(s, names, now), purgeAt: new Date(s.trashedAt!.getTime() + TRASH_RETENTION_DAYS * DAY_MS) })), nextCursor: page.nextCursor };
+  }
+
+  private async trashedIds(user: AuthUser, input: TrashAction) {
+    const where = this.visible(user, input.tenantId, true);
+    if (input.ids) where.id = { in: input.ids };
+    const rows = await this.db.subscriber.findMany({ where, orderBy: { trashedAt: 'asc' }, take: BULK_MAX + 1 });
+    if (rows.length > BULK_MAX) throw new BadRequestException(`More than ${BULK_MAX} in the trash; name them with ids`);
+    return rows;
+  }
+
+  private notFoundIn(input: TrashAction, rows: Subscriber[]) {
+    const have = new Set(rows.map((r) => r.id));
+    return (input.ids ?? []).filter((id) => !have.has(id)).map((id) => ({ id, username: null, ok: false, code: 'NOT_FOUND', message: 'Not in the trash' }));
+  }
+
+  /** Brings subscribers back as they were: disabled if an admin had locked them, else active until their paid end or expired after it. */
+  async restore(user: AuthUser, input: TrashAction) {
+    const rows = await this.trashedIds(user, input);
+    const results: { id: string; username: string | null; ok: boolean; code?: string; message?: string; status?: string }[] = [];
+    for (const sub of rows) {
+      const status = sub.disabledReason ? 'DISABLED' : !sub.expiresAt ? 'PENDING' : sub.expiresAt > new Date() ? 'ACTIVE' : 'EXPIRED';
+      await this.db.$transaction(async (tx) => {
+        const { count } = await tx.subscriber.updateMany({ where: { id: sub.id, status: 'TRASHED' }, data: { status, trashedAt: null, trashedBy: null } });
+        if (count === 0) return;
+        if (status === 'ACTIVE') await unblockVouchers(tx, [sub.username]);
+        await this.audit.record({ tenantId: sub.tenantId, actor: user.id, action: 'subscriber.restore', entity: 'Subscriber', entityId: sub.id, meta: { username: sub.username, status } }, tx);
+      });
+      results.push({ id: sub.id, username: sub.username, ok: true, status });
+    }
+    results.push(...this.notFoundIn(input, rows));
+    const succeeded = results.filter((r) => r.ok).length;
+    return { requested: results.length, succeeded, failed: results.length - succeeded, results };
+  }
+
+  /** Deletes for good: the login goes, the ledgers and the accounting history stay. */
+  async purgeTrash(user: AuthUser, input: TrashAction) {
+    const rows = await this.trashedIds(user, input);
+    if (rows.length > 0) {
+      await this.db.$transaction(async (tx) => {
+        await tx.subscriber.deleteMany({ where: { id: { in: rows.map((r) => r.id) }, status: 'TRASHED' } });
+        await deprovisionVouchers(tx, rows.map((r) => r.username));
+        for (const tenantId of new Set(rows.map((r) => r.tenantId))) {
+          await this.audit.record({ tenantId, actor: user.id, action: 'subscriber.purge-trash', entity: 'Tenant', entityId: tenantId, meta: { usernames: rows.filter((r) => r.tenantId === tenantId).slice(0, 50).map((r) => r.username) } }, tx);
+        }
+      });
+    }
+    const results = [...rows.map((r) => ({ id: r.id, username: r.username, ok: true })), ...this.notFoundIn(input, rows)];
+    const succeeded = rows.length;
+    return { requested: results.length, succeeded, failed: results.length - succeeded, results };
   }
 
   /**

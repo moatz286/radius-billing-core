@@ -158,6 +158,20 @@ A provider's own labels for sets of subscribers (a neighbourhood, a tower, a sch
 
 Set `groupId` on `POST /subscribers`, `PATCH /subscribers/:id` (`null` removes it) or with the bulk action `assignGroup`. Subscribers carry `groupId` and `groupName`; the list filters with `?groupId=` or `?ungrouped=true`, and a bulk `filter` takes the same, so "renew everyone in North tower" is one call.
 
+## Trash
+
+`DELETE /subscribers/:id` (and the bulk `delete`) no longer removes anything: the subscriber becomes `TRASHED`, the login is closed at once, and it disappears from the list, search, summary counts and every other endpoint (404). It is still refused while online. The username stays reserved, so it cannot be taken while the subscriber can come back. The response is `{ deleted: true, inTrash: true }`. The summary has `inTrash`.
+
+All of these are the admin's:
+
+| Endpoint | |
+|---|---|
+| `GET /subscribers/trash?q=&limit=&cursor=` | `{ retentionDays: 30, items, nextCursor }`; each item has `trashedAt` and `purgeAt` |
+| `POST /subscribers/trash/restore` `{ ids }` | back as it was: `DISABLED` if an admin had locked it, otherwise `ACTIVE` until its paid end, `EXPIRED` after it, `PENDING` if never paid |
+| `POST /subscribers/trash/purge` `{ ids }` or `{ all: true }` | deleted for good: the login goes; the ledgers, transactions and accounting history stay |
+
+Restore and purge answer like a bulk action (`succeeded`, `failed`, `results` with `NOT_FOUND` for an id not in the trash). Nothing in the trash is renewed, suspended or expired by the job-worker, and after 30 days the job-worker purges it by itself. The provider's "delete expired accounts" policy removes accounts outright, without the trash.
+
 ## Auto-renew
 
 Set `autoRenew: true` on create or `PATCH /subscribers/:id` (a seller for their own customers, an admin for any), or in bulk with `setAutoRenew`. The list filters with `?autoRenew=true|false`.

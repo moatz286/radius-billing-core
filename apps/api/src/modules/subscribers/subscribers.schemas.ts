@@ -105,6 +105,15 @@ export const listSubscribersSchema = pageSchema.extend({
 });
 export type ListSubscribers = z.infer<typeof listSubscribersSchema>;
 
+export const BULK_MAX = 500;
+export const trashListSchema = pageSchema.extend({ tenantId: z.uuid().optional(), q: z.string().trim().min(1).max(60).optional() });
+export type TrashList = z.infer<typeof trashListSchema>;
+/** Which trashed subscribers: these ids, or with `all` everything in the trash (purge only). */
+export const trashActionSchema = z
+  .object({ tenantId: z.uuid().optional(), ids: z.array(z.uuid()).min(1).max(BULK_MAX).optional(), all: z.literal(true).optional() })
+  .refine((v) => !!v.ids !== !!v.all, { path: ['ids'], message: 'Give either ids or all, not both and not neither' });
+export type TrashAction = z.infer<typeof trashActionSchema>;
+
 export const summarySubscribersSchema = z.object({ tenantId: z.uuid().optional() });
 export type SummarySubscribers = z.infer<typeof summarySubscribersSchema>;
 
@@ -114,7 +123,6 @@ export const expirySchema = z.object({
 });
 export type SetExpiry = z.infer<typeof expirySchema>;
 
-export const BULK_MAX = 500;
 const bulkFilter = listSubscribersSchema.omit({ limit: true, cursor: true, tenantId: true });
 export const bulkSchema = z
   .object({

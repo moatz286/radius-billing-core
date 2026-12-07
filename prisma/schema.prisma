@@ -563,6 +563,7 @@ enum SubscriberStatus {
   ACTIVE
   EXPIRED
   DISABLED
+  TRASHED // deleted, kept for a while so it can be restored; the login stays closed
 }
 
 enum SubscriberDisabledReason {
@@ -596,6 +597,8 @@ model Subscriber {
   balance           Decimal                   @default(0) @db.Decimal(14, 2) // credit when positive, debt when negative
   debtSince         DateTime? // when the balance last went below zero
   disabledReason    SubscriberDisabledReason?
+  trashedAt         DateTime?
+  trashedBy         String?                   @db.Uuid
   groupId           String?                   @db.Uuid // a label for the provider's own organising (area, tower, ...)
   autoRenew         Boolean                   @default(false) // renew from the balance when the period ends
   autoRenewError    String? // why the last automatic renewal did not happen

@@ -6,8 +6,8 @@ import { AccessPolicy } from '../../common/access.policy.js';
 import { requireIdempotencyKey } from '../../common/idempotency.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import {
-  bulkSchema, buyAddOnSchema, createSubscriberSchema, entrySchema, expirySchema, ledgerSchema, quotaSchema, usageSchema, listSubscribersSchema, passwordBodySchema, renewSchema, summarySubscribersSchema, updateSubscriberSchema,
-  type Bulk, type BuyAddOn, type CreateSubscriber, type EntryBody, type LedgerQuery, type QuotaBody, type SetExpiry, type UsageBody, type ListSubscribers, type PasswordBody, type Renew, type SummarySubscribers, type UpdateSubscriber,
+  bulkSchema, buyAddOnSchema, createSubscriberSchema, entrySchema, expirySchema, ledgerSchema, quotaSchema, usageSchema, listSubscribersSchema, passwordBodySchema, renewSchema, summarySubscribersSchema, trashActionSchema, trashListSchema, updateSubscriberSchema,
+  type Bulk, type BuyAddOn, type CreateSubscriber, type EntryBody, type LedgerQuery, type QuotaBody, type SetExpiry, type UsageBody, type ListSubscribers, type PasswordBody, type Renew, type SummarySubscribers, type TrashAction, type TrashList, type UpdateSubscriber,
 } from './subscribers.schemas.js';
 import { SubscribersService } from './subscribers.service.js';
 
@@ -35,6 +35,26 @@ export class SubscribersController {
   @Post('bulk')
   bulk(@CurrentUser() user: AuthUser, @Headers('idempotency-key') key: string | undefined, @Body({ schema: bulkSchema }) body: Bulk) {
     return this.subscribers.bulk(user, body, key);
+  }
+
+  /** Deleted subscribers, restorable for 30 days. */
+  @Can(AccessPolicy, 'tenantAdmin')
+  @Get('trash')
+  trash(@CurrentUser() user: AuthUser, @Query({ schema: trashListSchema }) query: TrashList) {
+    return this.subscribers.trash(user, query);
+  }
+
+  @Can(AccessPolicy, 'tenantAdmin')
+  @Post('trash/restore')
+  restore(@CurrentUser() user: AuthUser, @Body({ schema: trashActionSchema }) body: TrashAction) {
+    return this.subscribers.restore(user, body);
+  }
+
+  /** Deletes for good: the named ones, or with `all` the whole trash. */
+  @Can(AccessPolicy, 'tenantAdmin')
+  @Post('trash/purge')
+  purgeTrash(@CurrentUser() user: AuthUser, @Body({ schema: trashActionSchema }) body: TrashAction) {
+    return this.subscribers.purgeTrash(user, body);
   }
 
   @Can(AccessPolicy, 'seller')
