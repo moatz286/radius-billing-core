@@ -8,6 +8,11 @@ Send `Authorization: Bearer <accessToken>` on everything except the public porta
 A sale or adjustment needs an `Idempotency-Key` header (8-100 characters of letters, digits and `. _ : -`): a retry
 with the same key and the same body returns the original result instead of doing it twice.
 
+**Machine-readable spec.** `GET /docs-json` is the OpenAPI 3 document (routes, query parameters and request
+bodies, generated from the Zod schemas) and `/docs` is an interactive page. Use it to generate a typed client
+(for example `npx openapi-typescript <base>/docs-json -o api.d.ts`). Response bodies are not described in it:
+those are in this guide and the other files in `docs/`.
+
 ## Errors
 
 Every error is `{ "statusCode": 409, "error": "Conflict", "message": "…English text…", "code": "SOME_CODE" }`.
