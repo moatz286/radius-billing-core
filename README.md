@@ -12,7 +12,7 @@ tenant), with resellers who sell from a prepaid wallet.
 
 | Part | What it does |
 |---|---|
-| `apps/api` | HTTP API: sign-in, plans, vouchers, resellers and wallets, POS sales, payments and receipt review, the captive portal, devices, sessions, reports |
+| `apps/api` | HTTP API: sign-in, plans, vouchers, subscriber accounts (`docs/subscribers.md`), resellers and wallets, POS sales, payments and receipt review, the captive portal, devices, sessions, reports |
 | `apps/job-worker` | Scheduled jobs (all times Khartoum, UTC+2): voucher lifecycle (every minute), stale-session reaper (5 min), usage rollup (00:20), partition upkeep (02:10), radacct retention (03:30, dry-run by default) |
 | `apps/net-worker` | Talks to the routers: delivers queued disconnects and live limit changes (RADIUS Disconnect and CoA). Runs where it can reach the devices, see `docs/devices.md` |
 | `libs/radius` | The glue to FreeRADIUS and the routers: plan and voucher rows, code generation, lifecycle, the RADIUS packet codec, queued device commands |
@@ -76,6 +76,6 @@ The environment is validated at startup and every problem is named at once.
 ## Not built yet
 
 - Online payment providers and webhooks: needs a provider chosen.
-- Device health checks, RouterOS API management and WireGuard peer management in the net-worker (the schema has the fields).
+- RouterOS API management and WireGuard peer management in the net-worker (health probes are done).
 - The web portal, admin UI and POS app (`radius-portal-web`, `radius-pos-mobile`) are scaffolds.
 - Running FreeRADIUS and the net-worker in production: both need UDP and a WireGuard path to the devices, so not Cloud Run. See `docs/devices.md`.

@@ -23,6 +23,6 @@ export const listTransactionsSchema = pageSchema.extend({
   resellerId: z.uuid().optional(),
   /** Only the rows this user made (a sale, an adjustment, a refund). An admin may filter by any user of the tenant. */
   userId: z.uuid().optional(),
-  type: z.enum(['TOPUP', 'VOUCHER_SALE', 'ONLINE_SALE', 'REFUND', 'ADJUSTMENT']).optional(),
+  type: z.enum(['TOPUP', 'VOUCHER_SALE', 'ONLINE_SALE', 'REFUND', 'ADJUSTMENT', 'SUBSCRIPTION']).optional(),
 });
 export type ListTransactions = z.infer<typeof listTransactionsSchema>;

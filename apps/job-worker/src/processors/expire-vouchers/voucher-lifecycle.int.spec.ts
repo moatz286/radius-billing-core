@@ -47,7 +47,7 @@ describe.skipIf(!PG)('VoucherLifecycleService', () => {
     );
 
     const r = await new VoucherLifecycleService(db).run();
-    expect(r).toEqual({ activated: 1, expired: 1, depleted: 1, more: false });
+    expect(r).toEqual({ activated: 1, expired: 1, depleted: 1, subscribersExpired: 0, more: false });
     expect((await db.voucher.findUniqueOrThrow({ where: { username: 'FRESHUSED' } })).status).toBe('ACTIVE');
     expect((await db.voucher.findUniqueOrThrow({ where: { username: 'OLDACTIVE' } })).status).toBe('EXPIRED');
     expect((await db.voucher.findUniqueOrThrow({ where: { username: 'SPENT' } })).status).toBe('DEPLETED');

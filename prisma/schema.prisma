@@ -27,6 +27,7 @@ enum TxType {
   ONLINE_SALE
   REFUND
   ADJUSTMENT
+  SUBSCRIPTION
 }
 enum TxStatus {
   PENDING
@@ -224,9 +225,11 @@ model Transaction {
   meta           Json?
   createdBy      String?  @db.Uuid         // the user who made the sale, adjustment or refund
   shiftId        String?  @db.Uuid         // the cashier's open shift when the sale was made
+  subscriberId   String?  @db.Uuid         // a subscription activation or renewal
   shift          Shift?   @relation(fields: [shiftId], references: [id], onDelete: Restrict)
   createdAt      DateTime @default(now())
   @@index([shiftId])
+  @@index([subscriberId])
   @@index([tenantId, createdBy, createdAt])
   @@index([tenantId, createdAt])
   @@index([resellerId, createdAt])
@@ -521,4 +524,42 @@ model SessionCommand {
 
   @@index([status, nextAttemptAt])
   @@index([tenantId, createdAt])
+}
+
+enum SubscriberStatus {
+  PENDING   // created, never activated: cannot log in yet
+  ACTIVE
+  EXPIRED
+  DISABLED
+}
+
+enum SubscriberService {
+  PPPOE
+  HOTSPOT
+}
+
+/// A customer with a standing login (PPPoE or hotspot) who renews a plan, unlike a voucher, which is used once.
+/// The login itself lives in radcheck / radusergroup under `username`, exactly as a voucher's does.
+model Subscriber {
+  id         String            @id @default(uuid()) @db.Uuid
+  tenantId   String            @db.Uuid
+  resellerId String?           @db.Uuid
+  planId     String            @db.Uuid
+  username   String            @unique        // the RADIUS login; lowercase, unique across vouchers too
+  fullName   String
+  phone      String?
+  address    String?
+  notes      String?
+  service    SubscriberService @default(PPPOE)
+  status     SubscriberStatus  @default(PENDING)
+  staticIp   String?                          // Framed-IP-Address
+  boundMac   String?                          // Calling-Station-Id
+  activatedAt DateTime?                       // first activation
+  expiresAt  DateTime?
+  createdAt  DateTime          @default(now())
+  updatedAt  DateTime          @updatedAt
+  @@index([tenantId, status])
+  @@index([tenantId, expiresAt])
+  @@index([resellerId, createdAt])
+  @@index([planId])
 }

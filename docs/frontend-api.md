@@ -31,6 +31,9 @@ Every error is `{ "statusCode": 409, "error": "Conflict", "message": "…English
 | `SHIFT_CLOSED` | 409 | closing a shift that is already closed | |
 | `NO_OPEN_SHIFT` | 404 | `GET /pos/shifts/current` with no open shift | |
 | `DEVICE_HAS_OPEN_SESSIONS` | 409 | deleting a device that customers are online through | `openSessions` |
+| `SUBSCRIBER_USERNAME_TAKEN` | 409 | the username is used by a subscriber or a voucher | |
+| `SUBSCRIBER_DISABLED` | 409 | renewing a disabled subscriber | |
+| `SUBSCRIBER_ONLINE` | 409 | deleting a subscriber who is online | |
 
 New codes may be added; existing ones are not renamed.
 
@@ -172,3 +175,7 @@ and save the response body as a file (a plain link cannot send the header).
 ## Devices
 
 See `devices.md`: `GET /nas` (with `status` and `q`), `GET /nas/summary`, `POST /nas`, `PATCH /nas/:id`, `DELETE /nas/:id`, `POST /nas/:id/rotate-secret`, health and the router set-up script.
+
+## Subscribers
+
+See `subscribers.md`: customers with a standing PPPoE or hotspot login, renewed with `POST /subscribers/:id/renew`.

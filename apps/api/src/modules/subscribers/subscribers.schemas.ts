@@ -1,0 +1,74 @@
+import { z } from 'zod';
+import { pageSchema } from '../../common/pagination.js';
+
+/** Lowercase on purpose: the router sends the name as typed and the database compares exactly, so "Ali" and "ali" would be two logins. */
+export const usernameSchema = z.string().trim().regex(/^[a-z0-9][a-z0-9._-]{2,39}$/, '3-40 characters: lowercase letters, digits and . _ - (starting with a letter or digit)');
+const passwordSchema = z.string().min(6).max(64).regex(/^[\x21-\x7e]+$/, 'Printable characters without spaces');
+const macSchema = z.string().trim().regex(/^([0-9A-Fa-f]{2}[:-]?){5}[0-9A-Fa-f]{2}$/, 'Not a MAC address');
+const text = (max: number) => z.string().trim().max(max);
+
+export const createSubscriberSchema = z.object({
+  tenantId: z.uuid().optional(),
+  username: usernameSchema,
+  /** Chosen by the operator, or generated and returned once. */
+  password: passwordSchema.optional(),
+  fullName: text(100).min(1),
+  phone: text(30).optional(),
+  address: text(200).optional(),
+  notes: text(500).optional(),
+  service: z.enum(['PPPOE', 'HOTSPOT']).default('PPPOE'),
+  planId: z.uuid(),
+  /** An admin may assign the subscriber to a reseller; a reseller's own subscribers always belong to them. */
+  resellerId: z.uuid().optional(),
+  staticIp: z.ipv4().optional(),
+  boundMac: macSchema.optional(),
+  /** Charge for the first period and start it now (needs an Idempotency-Key). With false the login stays closed until the first renewal. */
+  activate: z.boolean().default(true),
+});
+export type CreateSubscriber = z.infer<typeof createSubscriberSchema>;
+
+export const updateSubscriberSchema = z
+  .object({
+    fullName: text(100).min(1),
+    phone: text(30).nullable(),
+    address: text(200).nullable(),
+    notes: text(500).nullable(),
+    staticIp: z.ipv4().nullable(),
+    boundMac: macSchema.nullable(),
+    /** Moves the subscriber to another plan at once, free of charge (admin only). Online sessions are ended so the new limits apply. */
+    planId: z.uuid(),
+  })
+  .partial()
+  .refine((v) => Object.keys(v).length > 0, 'Nothing to update');
+export type UpdateSubscriber = z.infer<typeof updateSubscriberSchema>;
+
+export const renewSchema = z.object({
+  /** How many periods (plan validity) to buy. */
+  periods: z.number().int().min(1).max(36).default(1),
+  /** Renew onto another plan; defaults to the current one. */
+  planId: z.uuid().optional(),
+  tender: z.object({ method: z.literal('CASH'), received: z.union([z.number(), z.string()]).transform(String).pipe(z.string().regex(/^\d{1,12}(\.\d{1,2})?$/)) }).optional(),
+});
+export type Renew = z.infer<typeof renewSchema>;
+
+export const passwordBodySchema = z.object({ password: passwordSchema.optional() });
+export type PasswordBody = z.infer<typeof passwordBodySchema>;
+
+const bool = z.enum(['true', 'false']).transform((v) => v === 'true');
+export const listSubscribersSchema = pageSchema.extend({
+  tenantId: z.uuid().optional(),
+  status: z.enum(['PENDING', 'ACTIVE', 'EXPIRED', 'DISABLED']).optional(),
+  service: z.enum(['PPPOE', 'HOTSPOT']).optional(),
+  planId: z.uuid().optional(),
+  resellerId: z.uuid().optional(),
+  /** Username, name or phone contains this, ignoring case. */
+  q: z.string().trim().min(1).max(60).optional(),
+  /** Online now (true) or not (false). */
+  online: bool.optional(),
+  /** Active, and the paid period ends within this many days. */
+  expiringInDays: z.coerce.number().int().min(1).max(365).optional(),
+});
+export type ListSubscribers = z.infer<typeof listSubscribersSchema>;
+
+export const summarySubscribersSchema = z.object({ tenantId: z.uuid().optional() });
+export type SummarySubscribers = z.infer<typeof summarySubscribersSchema>;

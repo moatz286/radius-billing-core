@@ -87,3 +87,44 @@ export function normalizeMac(mac: string): string {
   if (hex.length !== 12) throw new RangeError(`Not a MAC address: ${mac}`);
   return hex.match(/../g)!.join(':');
 }
+
+/**
+ * Makes a subscriber loginable: a password that is theirs (a voucher's is its own code), the plan group, a usage
+ * counter, and optionally a fixed address and device. Safe to repeat: the password and address are replaced.
+ */
+export async function provisionSubscriber(tx: Tx, o: { username: string; password: string; radiusGroup: string; staticIp?: string | null; mac?: string | null }): Promise<void> {
+  await setCheck(tx, [o.username], { attribute: ATTR.password, op: ':=', value: o.password });
+  await setSubscriberGroup(tx, o.username, o.radiusGroup);
+  await setStaticIp(tx, o.username, o.staticIp ?? null);
+  await setMac(tx, o.username, o.mac ?? null);
+  await tx.voucherUsage.createMany({ data: [{ username: o.username }], skipDuplicates: true });
+}
+
+export async function setSubscriberPassword(tx: Tx, username: string, password: string): Promise<void> {
+  await setCheck(tx, [username], { attribute: ATTR.password, op: ':=', value: password });
+}
+
+/** Moves a subscriber to another plan's group. */
+export async function setSubscriberGroup(tx: Tx, username: string, radiusGroup: string): Promise<void> {
+  await tx.radusergroup.deleteMany({ where: { username } });
+  await tx.radusergroup.create({ data: { username, groupname: radiusGroup, priority: 1 } });
+}
+
+/** A fixed address for the session (Framed-IP-Address), or none. */
+export async function setStaticIp(tx: Tx, username: string, ip: string | null): Promise<void> {
+  await tx.radreply.deleteMany({ where: { username, attribute: 'Framed-IP-Address' } });
+  if (ip) await tx.radreply.create({ data: { username, attribute: 'Framed-IP-Address', op: ':=', value: ip } });
+}
+
+/** Locks a login to one device, or lifts the lock. */
+export async function setMac(tx: Tx, username: string, mac: string | null): Promise<void> {
+  if (mac) return bindMac(tx, username, mac);
+  await tx.radcheck.deleteMany({ where: { username, attribute: 'Calling-Station-Id' } });
+}
+
+/** Starts a new period: what was consumed so far no longer counts against the plan's time and data caps. */
+export async function resetUsage(tx: Tx, username: string): Promise<{ closedSeconds: number; closedOctets: bigint }> {
+  const before = await tx.voucherUsage.findUnique({ where: { username } });
+  await tx.voucherUsage.upsert({ where: { username }, create: { username }, update: { closedOctets: 0, closedSeconds: 0 } });
+  return { closedSeconds: before?.closedSeconds ?? 0, closedOctets: before?.closedOctets ?? 0n };
+}

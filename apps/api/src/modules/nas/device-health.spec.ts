@@ -50,7 +50,7 @@ describe('provisioning text', () => {
     expect(missing).toEqual([]);
     expect(script).toContain('/ip address add address=10.200.1.2/32 interface=wg-billing');
     expect(script).toContain(`public-key="${'B'.repeat(43)}=" endpoint-address=hub.example.com endpoint-port=51820 allowed-address=10.200.0.1/32`);
-    expect(script).toContain('/radius add service=hotspot address=10.200.0.1 secret="sh@red-secret" src-address=10.200.1.2');
+    expect(script).toContain('/radius add service=hotspot,ppp address=10.200.0.1 secret="sh@red-secret" src-address=10.200.1.2');
     expect(script).toContain('/radius incoming set accept=yes port=3799');
     expect(script).toContain('api-ssl disabled=no port=8729');
     expect(script).toContain('policy=read,api'); // management is read-only

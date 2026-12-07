@@ -40,7 +40,7 @@ export interface LimitChange {
   rateLimit: string;
 }
 
-/** Queues a limit change for every session online on a plan's vouchers (the plan's speed was edited). Returns how many. */
+/** Queues a limit change for every session online on a plan's vouchers and subscribers (the plan's speed was edited). Returns how many. */
 export function enqueueLimitChange(tx: Tx, planId: string, change: LimitChange, reason: string, requestedBy: string): Promise<number> {
   const payload = JSON.stringify(change);
   return tx.$executeRaw`
@@ -48,7 +48,7 @@ export function enqueueLimitChange(tx: Tx, planId: string, change: LimitChange, 
     SELECT gen_random_uuid(), n."tenantId", 'SET_LIMITS'::"SessionCommandKind", 'PENDING'::"SessionCommandStatus",
            a.username, a.acctsessionid, n."tunnelIp", ${payload}::jsonb, ${reason}, ${requestedBy}
     FROM radacct a
-    JOIN "Voucher" v ON v.username = a.username
+    JOIN (SELECT username, "planId" FROM "Voucher" UNION ALL SELECT username, "planId" FROM "Subscriber") v ON v.username = a.username
     JOIN nas n ON n.nasname = host(a.nasipaddress)
     WHERE a.acctstoptime IS NULL AND v."planId" = ${planId}::uuid AND n."isActive"`;
 }

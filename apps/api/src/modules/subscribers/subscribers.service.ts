@@ -1,0 +1,477 @@
+import { randomInt } from 'node:crypto';
+import { BadRequestException, ForbiddenException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
+import { DatabaseService, Prisma, type Plan, type Subscriber } from '@app/database';
+import { blockVouchers, deprovisionVouchers, enqueueDisconnects, provisionSubscriber, resetUsage, setExpiration, setMac, setStaticIp, setSubscriberGroup, setSubscriberPassword, unblockVouchers } from '@app/radius';
+import { CodedHttpException, ErrorCode, conflict } from '../../common/api-error.js';
+import { isUniqueViolation } from '../../common/db-errors.js';
+import { Decimal, fmt, saleTotal } from '../../common/money.js';
+import { pageOf } from '../../common/pagination.js';
+import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { AuditService } from '../audit/audit.service.js';
+import type { AuthUser } from '../auth/auth-user.js';
+import { PlansService } from '../plans/plans.service.js';
+import { InsufficientFundsException } from '../wallet/wallet.service.js';
+import type { CreateSubscriber, ListSubscribers, PasswordBody, Renew, SummarySubscribers, UpdateSubscriber } from './subscribers.schemas.js';
+
+const DAY_MS = 86_400_000;
+const ONLINE_WINDOW = "interval '2 hours'";
+/** No 0/o, 1/l/i: a password read out over the phone. */
+const PASSWORD_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+export const newSubscriberPassword = () => Array.from({ length: 8 }, () => PASSWORD_ALPHABET[randomInt(PASSWORD_ALPHABET.length)]).join('');
+
+interface Live {
+  seconds: number;
+  octets: string;
+  lastSessionAt: Date | null;
+  online: boolean;
+}
+interface Names {
+  plans: Map<string, { code: string; name: string }>;
+  resellers: Map<string, string>;
+  live: Map<string, Live>;
+}
+
+export function presentSubscriber(s: Subscriber, names?: Names, now = new Date()) {
+  const live = names?.live.get(s.username);
+  return {
+    id: s.id,
+    username: s.username,
+    fullName: s.fullName,
+    phone: s.phone,
+    address: s.address,
+    notes: s.notes,
+    service: s.service,
+    status: s.status,
+    planId: s.planId,
+    planCode: names?.plans.get(s.planId)?.code ?? null,
+    planName: names?.plans.get(s.planId)?.name ?? null,
+    resellerId: s.resellerId,
+    resellerName: s.resellerId ? (names?.resellers.get(s.resellerId) ?? null) : null,
+    staticIp: s.staticIp,
+    boundMac: s.boundMac,
+    activatedAt: s.activatedAt,
+    expiresAt: s.expiresAt,
+    /** Whole days until the paid period ends (0 on the last day, negative once past); null before the first activation. */
+    daysLeft: s.expiresAt ? Math.ceil((s.expiresAt.getTime() - now.getTime()) / DAY_MS) : null,
+    createdAt: s.createdAt,
+    ...(live && { online: live.online, usage: { seconds: live.seconds, bytes: Number(live.octets), lastSessionAt: live.lastSessionAt } }),
+  };
+}
+
+type Charge = { transactionId: string; total: string; retailTotal: string; tender: { method: 'CASH'; received: string; change: string } | null; balance: string | null; shiftId: string | null };
+
+@Injectable()
+export class SubscribersService {
+  constructor(
+    private readonly db: DatabaseService,
+    private readonly audit: AuditService,
+    private readonly plans: PlansService,
+  ) {}
+
+  // ---- create ------------------------------------------------------------------------------------------------
+
+  /**
+   * Adds a customer. With `activate` (the default) the first period is charged like a sale and starts now; the response
+   * carries the password, which is shown only here (or from a password reset). Without it the login stays closed.
+   */
+  async create(user: AuthUser, input: CreateSubscriber, key: string | undefined) {
+    const own = resellerScope(user);
+    const plan = await this.plans.find(user, input.planId);
+    if (!plan.isActive) throw new NotFoundException('Plan not found');
+    const tenantId = tenantScope(user, input.tenantId);
+    if (plan.tenantId !== tenantId) throw new NotFoundException('Plan not found');
+    if (own && input.resellerId && input.resellerId !== own) throw new ForbiddenException('A reseller adds only their own subscribers');
+    const resellerId = own ?? input.resellerId ?? null;
+    if (resellerId && !(await this.db.reseller.findFirst({ where: { id: resellerId, tenantId, isActive: true } }))) throw new NotFoundException('Reseller not found');
+
+    const idempotencyKey = input.activate ? `subscription:create:${own ?? user.id}:${requireKey(key)}` : null;
+    if (idempotencyKey) {
+      const replay = await this.replayCreate(user, idempotencyKey, input);
+      if (replay) return replay;
+    }
+    const password = input.password ?? newSubscriberPassword();
+    const username = input.username;
+    if (await this.db.voucher.findUnique({ where: { username }, select: { id: true } })) throw conflict(ErrorCode.SUBSCRIBER_USERNAME_TAKEN, 'This username is already in use');
+
+    try {
+      return await this.chargedTransaction(resellerId, async (tx) => {
+        const sub = await tx.subscriber.create({
+          data: {
+            tenantId, resellerId, planId: plan.id, username, fullName: input.fullName, phone: input.phone ?? null, address: input.address ?? null,
+            notes: input.notes ?? null, service: input.service, staticIp: input.staticIp ?? null, boundMac: input.boundMac ? normalizeMac(input.boundMac) : null,
+          },
+        });
+        await provisionSubscriber(tx, { username, password, radiusGroup: plan.radiusGroup, staticIp: sub.staticIp, mac: sub.boundMac });
+        await blockVouchers(tx, [username]); // closed until the first period is paid
+        await this.audit.record({ tenantId, actor: user.id, action: 'subscriber.create', entity: 'Subscriber', entityId: sub.id, meta: { username, planId: plan.id } }, tx);
+        if (!input.activate) return { subscriber: await this.present(sub, tx), password, activation: null };
+        const done = await this.applyPeriod(tx, user, sub, plan, 1, undefined, idempotencyKey!);
+        return { subscriber: await this.present(done.subscriber, tx), password, activation: done.charge };
+      });
+    } catch (e) {
+      if (isUniqueViolation(e) && JSON.stringify((e as { meta?: unknown }).meta ?? {}).includes('Subscriber_username_key')) throw conflict(ErrorCode.SUBSCRIBER_USERNAME_TAKEN, 'This username is already in use');
+      if (isUniqueViolation(e) && idempotencyKey) {
+        const replay = await this.replayCreate(user, idempotencyKey, input);
+        if (replay) return replay;
+      }
+      throw e;
+    }
+  }
+
+  // ---- renew -------------------------------------------------------------------------------------------------
+
+  /**
+   * Buys more time. The period starts when the current one ends, or now if it already has. What was used so far stops
+   * counting against the plan's time and data caps. Charged like a sale: a reseller from the wallet (with their discount),
+   * an admin directly.
+   */
+  async renew(user: AuthUser, id: string, input: Renew, key: string) {
+    const sub = await this.find(user, id);
+    if (sub.status === 'DISABLED') throw conflict(ErrorCode.SUBSCRIBER_DISABLED, 'This subscriber is disabled; enable it first');
+    const plan = await this.plans.find(user, input.planId ?? sub.planId);
+    if (!plan.isActive || plan.tenantId !== sub.tenantId) throw new NotFoundException('Plan not found');
+    const idempotencyKey = `subscription:renew:${sub.id}:${key}`;
+    const replay = await this.replayRenew(sub, idempotencyKey, plan.id, input.periods);
+    if (replay) return replay;
+    try {
+      return await this.chargedTransaction(sub.resellerId ? resellerScope(user) : null, async (tx) => {
+        // Re-read under the transaction: a concurrent renewal or a disable must not be overwritten.
+        const [fresh] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Subscriber" WHERE id = ${sub.id}::uuid FOR UPDATE`;
+        const current = await tx.subscriber.findUniqueOrThrow({ where: { id: fresh.id } });
+        if (current.status === 'DISABLED') throw conflict(ErrorCode.SUBSCRIBER_DISABLED, 'This subscriber is disabled; enable it first');
+        const done = await this.applyPeriod(tx, user, current, plan, input.periods, input.tender, idempotencyKey);
+        return { subscriber: await this.present(done.subscriber, tx), previousExpiresAt: done.previousExpiresAt, ...done.charge };
+      });
+    } catch (e) {
+      if (isUniqueViolation(e)) {
+        const replayed = await this.replayRenew(sub, idempotencyKey, plan.id, input.periods);
+        if (replayed) return replayed;
+      }
+      throw e;
+    }
+  }
+
+  /** Charge, extend, and open the login. Runs inside the caller's transaction. */
+  private async applyPeriod(tx: Prisma.TransactionClient, user: AuthUser, sub: Subscriber, plan: Plan, periods: number, tenderIn: Renew['tender'], idempotencyKey: string) {
+    const now = new Date();
+    const previousExpiresAt = sub.expiresAt;
+    const base = sub.expiresAt && sub.expiresAt > now ? sub.expiresAt : now;
+    const expiresAt = new Date(base.getTime() + plan.validitySeconds * 1000 * periods);
+
+    const resellerId = sub.resellerId && user.role === 'RESELLER' ? sub.resellerId : null; // an admin's renewal is a direct sale
+    const retailTotal = plan.price.mul(periods);
+    let total = new Decimal(0);
+    let balance: Decimal | null = null;
+    let discountPct = new Decimal(0);
+    if (resellerId) {
+      const reseller = await tx.reseller.findFirstOrThrow({ where: { id: resellerId, isActive: true } });
+      discountPct = reseller.discountPct;
+      total = saleTotal(plan.price, periods, discountPct);
+      [{ balance }] = await tx.$queryRaw<{ balance: Decimal }[]>`UPDATE "Reseller" SET balance = balance - ${total} WHERE id = ${resellerId}::uuid RETURNING balance`;
+    }
+    const tender = tenderFor(tenderIn, retailTotal);
+    const [openShift] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Shift" WHERE "userId" = ${user.id}::uuid AND "closedAt" IS NULL FOR SHARE`;
+    const usageBefore = await resetUsage(tx, sub.username);
+    const samePlan = plan.id === sub.planId;
+
+    const row = await tx.transaction.create({
+      data: {
+        tenantId: sub.tenantId,
+        resellerId,
+        type: 'SUBSCRIPTION',
+        status: 'SUCCEEDED',
+        amount: (resellerId ? total : retailTotal).negated(),
+        balanceAfter: balance,
+        subscriberId: sub.id,
+        idempotencyKey,
+        createdBy: user.id,
+        shiftId: openShift?.id ?? null,
+        meta: {
+          subscriberUsername: sub.username, planId: plan.id, planCode: plan.code, periods, unitPrice: plan.price.toFixed(2),
+          discountPct: discountPct.toFixed(2), retailTotal: retailTotal.toFixed(2), walletCost: total.toFixed(2), direct: !resellerId,
+          previousExpiresAt: previousExpiresAt?.toISOString() ?? null, expiresAt: expiresAt.toISOString(),
+          usageBefore: { seconds: usageBefore.closedSeconds, bytes: Number(usageBefore.closedOctets) },
+          ...(tender && { tender }),
+        },
+      },
+    });
+    const subscriber = await tx.subscriber.update({ where: { id: sub.id }, data: { status: 'ACTIVE', expiresAt, planId: plan.id, activatedAt: sub.activatedAt ?? now } });
+    await setExpiration(tx, [sub.username], expiresAt);
+    await unblockVouchers(tx, [sub.username]);
+    if (!samePlan) {
+      await setSubscriberGroup(tx, sub.username, plan.radiusGroup);
+      await enqueueDisconnects(tx, [sub.username], 'plan-changed', user.id); // reconnect on the new limits
+    }
+    await this.audit.record({ tenantId: sub.tenantId, actor: user.id, action: 'subscriber.renew', entity: 'Subscriber', entityId: sub.id, meta: { periods, planId: plan.id, expiresAt: expiresAt.toISOString(), total: (resellerId ? total : retailTotal).toFixed(2) } }, tx);
+    const charge: Charge = { transactionId: row.id, total: total.toFixed(2), retailTotal: retailTotal.toFixed(2), tender, balance: fmt(balance), shiftId: row.shiftId };
+    return { subscriber, charge, previousExpiresAt };
+  }
+
+  /** Runs a unit of work and turns the wallet's credit-limit constraint into the 402 the POS already understands. */
+  private async chargedTransaction<T>(resellerId: string | null, work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    try {
+      return await this.db.$transaction(work);
+    } catch (e) {
+      if (resellerId && String((e as Error)?.message).includes('reseller_balance_within_credit')) {
+        const r = await this.db.reseller.findUnique({ where: { id: resellerId } });
+        throw new InsufficientFundsException(r ? fmt(r.balance.plus(r.creditLimit))! : '0.00');
+      }
+      throw e;
+    }
+  }
+
+  private async replayCreate(user: AuthUser, idempotencyKey: string, input: CreateSubscriber) {
+    const prior = await this.db.transaction.findUnique({ where: { idempotencyKey } });
+    if (!prior) return null;
+    const m = (prior.meta ?? {}) as { subscriberUsername?: string; planId?: string };
+    if (m.subscriberUsername !== input.username || m.planId !== input.planId) throw conflict(ErrorCode.IDEMPOTENCY_KEY_REUSED, 'This Idempotency-Key was already used for a different request');
+    const sub = prior.subscriberId ? await this.db.subscriber.findUnique({ where: { id: prior.subscriberId } }) : null;
+    if (!sub) return null;
+    return { subscriber: await this.present(sub, this.db), password: null, activation: this.chargeOf(prior), replayed: true };
+  }
+
+  private async replayRenew(sub: Subscriber, idempotencyKey: string, planId: string, periods: number) {
+    const prior = await this.db.transaction.findUnique({ where: { idempotencyKey } });
+    if (!prior) return null;
+    const m = (prior.meta ?? {}) as { planId?: string; periods?: number; previousExpiresAt?: string | null };
+    if (m.planId !== planId || m.periods !== periods) throw conflict(ErrorCode.IDEMPOTENCY_KEY_REUSED, 'This Idempotency-Key was already used for a different renewal');
+    const current = await this.db.subscriber.findUniqueOrThrow({ where: { id: sub.id } });
+    return { subscriber: await this.present(current, this.db), previousExpiresAt: m.previousExpiresAt ? new Date(m.previousExpiresAt) : null, ...this.chargeOf(prior), replayed: true };
+  }
+
+  private chargeOf(t: { id: string; balanceAfter: Decimal | null; shiftId: string | null; meta: unknown }): Charge {
+    const m = (t.meta ?? {}) as { walletCost?: string; retailTotal?: string; tender?: Charge['tender'] };
+    return { transactionId: t.id, total: m.walletCost ?? '0.00', retailTotal: m.retailTotal ?? '0.00', tender: m.tender ?? null, balance: fmt(t.balanceAfter), shiftId: t.shiftId };
+  }
+
+  // ---- read --------------------------------------------------------------------------------------------------
+
+  private visible(user: AuthUser, tenantId?: string): Prisma.SubscriberWhereInput {
+    const where: Prisma.SubscriberWhereInput = user.role === 'SUPER_ADMIN' && !tenantId ? {} : { tenantId: tenantScope(user, tenantId) };
+    const own = resellerScope(user);
+    if (own) where.resellerId = own;
+    return where;
+  }
+
+  async list(user: AuthUser, q: ListSubscribers) {
+    const where = this.visible(user, q.tenantId);
+    if (q.status) where.status = q.status;
+    if (q.service) where.service = q.service;
+    if (q.planId) where.planId = q.planId;
+    if (q.resellerId && user.role !== 'RESELLER') where.resellerId = q.resellerId;
+    if (q.q) {
+      where.OR = [
+        { username: { contains: q.q.toLowerCase() } },
+        { fullName: { contains: q.q, mode: 'insensitive' } },
+        { phone: { contains: q.q } },
+      ];
+    }
+    if (q.expiringInDays) {
+      where.status = 'ACTIVE';
+      where.expiresAt = { gt: new Date(), lte: new Date(Date.now() + q.expiringInDays * DAY_MS) };
+    }
+    if (q.online !== undefined) {
+      const names = await this.onlineUsernames(where);
+      where.username = q.online ? { in: names } : { notIn: names };
+    }
+    const rows = await this.db.subscriber.findMany({
+      where,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: q.limit + 1,
+      ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}),
+    });
+    const page = pageOf(rows, q.limit);
+    const names = await this.namesFor(page.items, this.db);
+    const now = new Date();
+    return { items: page.items.map((s) => presentSubscriber(s, names, now)), nextCursor: page.nextCursor };
+  }
+
+  /** Counts for the header of the subscribers screen. */
+  async summary(user: AuthUser, q: SummarySubscribers) {
+    const where = this.visible(user, q.tenantId);
+    const [byStatus, expiringSoon, onlineNames] = await Promise.all([
+      this.db.subscriber.groupBy({ by: ['status'], where, _count: { _all: true } }),
+      this.db.subscriber.count({ where: { ...where, status: 'ACTIVE', expiresAt: { gt: new Date(), lte: new Date(Date.now() + 3 * DAY_MS) } } }),
+      this.onlineUsernames(where),
+    ]);
+    const count = (s: string) => byStatus.find((b) => b.status === s)?._count._all ?? 0;
+    const counts = { pending: count('PENDING'), active: count('ACTIVE'), expired: count('EXPIRED'), disabled: count('DISABLED') };
+    return { total: counts.pending + counts.active + counts.expired + counts.disabled, ...counts, online: onlineNames.length, expiringIn3Days: expiringSoon };
+  }
+
+  async get(user: AuthUser, id: string) {
+    const sub = await this.find(user, id);
+    const [presented, sessions, renewals] = await Promise.all([
+      this.present(sub, this.db),
+      this.db.$queryRaw<{ id: string; started: Date; stopped: Date | null; seconds: string | null; input: string | null; output: string | null; ip: string | null; mac: string | null; nas: string; cause: string | null }[]>`
+        SELECT a.radacctid::text AS id, a.acctstarttime AS started, a.acctstoptime AS stopped, a.acctsessiontime::text AS seconds,
+               a.acctinputoctets::text AS input, a.acctoutputoctets::text AS output, host(a.framedipaddress) AS ip,
+               a.callingstationid AS mac, host(a.nasipaddress) AS nas, a.acctterminatecause AS cause
+        FROM radacct a WHERE a.username = ${sub.username} ORDER BY a.acctstarttime DESC LIMIT 10`,
+      this.db.transaction.findMany({ where: { subscriberId: sub.id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 10 }),
+    ]);
+    return {
+      ...presented,
+      recentSessions: sessions.map((r) => ({
+        id: r.id, startedAt: r.started, stoppedAt: r.stopped, seconds: r.seconds === null ? null : Number(r.seconds),
+        inputOctets: r.input === null ? null : Number(r.input), outputOctets: r.output === null ? null : Number(r.output),
+        ip: r.ip, mac: r.mac, device: r.nas, terminateCause: r.cause,
+      })),
+      renewals: renewals.map((t) => {
+        const m = (t.meta ?? {}) as { periods?: number; planCode?: string; expiresAt?: string };
+        return { transactionId: t.id, at: t.createdAt, amount: fmt(t.amount), periods: m.periods ?? 1, planCode: m.planCode ?? null, expiresAt: m.expiresAt ?? null, createdBy: t.createdBy };
+      }),
+    };
+  }
+
+  // ---- change ------------------------------------------------------------------------------------------------
+
+  async update(user: AuthUser, id: string, c: UpdateSubscriber) {
+    const sub = await this.find(user, id);
+    let plan: Plan | null = null;
+    if (c.planId !== undefined && c.planId !== sub.planId) {
+      if (user.role === 'RESELLER') throw new ForbiddenException('Only an admin changes a plan without a sale; renew onto the new plan instead');
+      plan = await this.plans.find(user, c.planId);
+      if (plan.tenantId !== sub.tenantId) throw new NotFoundException('Plan not found');
+    }
+    const { fullName, phone, address, notes, staticIp, boundMac } = c;
+    const data: Prisma.SubscriberUncheckedUpdateInput = { fullName, phone, address, notes, staticIp };
+    if (boundMac !== undefined) data.boundMac = boundMac === null ? null : normalizeMac(boundMac);
+    if (plan) data.planId = plan.id;
+    const updated = await this.db.$transaction(async (tx) => {
+      const row = await tx.subscriber.update({ where: { id }, data });
+      if (c.staticIp !== undefined) await setStaticIp(tx, sub.username, row.staticIp);
+      if (boundMac !== undefined) await setMac(tx, sub.username, row.boundMac);
+      if (plan) {
+        await setSubscriberGroup(tx, sub.username, plan.radiusGroup);
+        await enqueueDisconnects(tx, [sub.username], 'plan-changed', user.id);
+      }
+      if (c.staticIp !== undefined || boundMac !== undefined) await enqueueDisconnects(tx, [sub.username], 'settings-changed', user.id);
+      await this.audit.record({ tenantId: sub.tenantId, actor: user.id, action: 'subscriber.update', entity: 'Subscriber', entityId: id, meta: { changed: Object.keys(c) } }, tx);
+      return row;
+    });
+    return this.present(updated, this.db);
+  }
+
+  /** Locks the account: refused at login and cut off if online. Reversible with `enable`. */
+  async disable(user: AuthUser, id: string) {
+    const sub = await this.find(user, id);
+    const updated = await this.db.$transaction(async (tx) => {
+      const row = await tx.subscriber.update({ where: { id }, data: { status: 'DISABLED' } });
+      await blockVouchers(tx, [sub.username]);
+      await enqueueDisconnects(tx, [sub.username], 'subscriber-disabled', user.id);
+      await this.audit.record({ tenantId: sub.tenantId, actor: user.id, action: 'subscriber.disable', entity: 'Subscriber', entityId: id }, tx);
+      return row;
+    });
+    return this.present(updated, this.db);
+  }
+
+  /** Back to what it was: active while the paid period lasts, expired after it, pending if it was never paid. */
+  async enable(user: AuthUser, id: string) {
+    const sub = await this.find(user, id);
+    if (sub.status !== 'DISABLED') return this.present(sub, this.db);
+    const status = !sub.expiresAt ? 'PENDING' : sub.expiresAt > new Date() ? 'ACTIVE' : 'EXPIRED';
+    const updated = await this.db.$transaction(async (tx) => {
+      const row = await tx.subscriber.update({ where: { id }, data: { status } });
+      if (status === 'ACTIVE') await unblockVouchers(tx, [sub.username]);
+      await this.audit.record({ tenantId: sub.tenantId, actor: user.id, action: 'subscriber.enable', entity: 'Subscriber', entityId: id, meta: { status } }, tx);
+      return row;
+    });
+    return this.present(updated, this.db);
+  }
+
+  /** A new password, chosen or generated. Shown only in this response; existing sessions keep running until they reconnect. */
+  async resetPassword(user: AuthUser, id: string, body: PasswordBody) {
+    const sub = await this.find(user, id);
+    const password = body.password ?? newSubscriberPassword();
+    await this.db.$transaction(async (tx) => {
+      await setSubscriberPassword(tx, sub.username, password);
+      await this.audit.record({ tenantId: sub.tenantId, actor: user.id, action: 'subscriber.password', entity: 'Subscriber', entityId: id }, tx);
+    });
+    return { id, username: sub.username, password };
+  }
+
+  /** Ends the subscriber's online sessions; the router drops them and the customer reconnects. */
+  async disconnect(user: AuthUser, id: string) {
+    const sub = await this.find(user, id);
+    const queued = await this.db.$transaction((tx) => enqueueDisconnects(tx, [sub.username], 'admin', user.id));
+    return { queued };
+  }
+
+  /** Removes the subscriber and its login. Refused while online; the ledger and the accounting history stay. */
+  async remove(user: AuthUser, id: string) {
+    const sub = await this.find(user, id);
+    const [live] = await this.liveFor([sub.username], this.db);
+    if (live?.online) throw conflict(ErrorCode.SUBSCRIBER_ONLINE, 'This subscriber is online; disconnect first');
+    await this.db.$transaction(async (tx) => {
+      await tx.subscriber.delete({ where: { id } });
+      await deprovisionVouchers(tx, [sub.username]);
+      await this.audit.record({ tenantId: sub.tenantId, actor: user.id, action: 'subscriber.delete', entity: 'Subscriber', entityId: id, meta: { username: sub.username } }, tx);
+    });
+    return { deleted: true };
+  }
+
+  // ---- helpers -----------------------------------------------------------------------------------------------
+
+  async find(user: AuthUser, id: string): Promise<Subscriber> {
+    const sub = await this.db.subscriber.findFirst({ where: { id, ...this.visible(user) } });
+    if (!sub) throw new NotFoundException('Subscriber not found');
+    return sub;
+  }
+
+  private present(s: Subscriber, db: Pick<Prisma.TransactionClient, '$queryRaw' | 'plan' | 'reseller'>) {
+    return this.namesFor([s], db).then((n) => presentSubscriber(s, n));
+  }
+
+  private async namesFor(rows: Subscriber[], db: Pick<Prisma.TransactionClient, '$queryRaw' | 'plan' | 'reseller'>): Promise<Names> {
+    const planIds = [...new Set(rows.map((r) => r.planId))];
+    const resellerIds = [...new Set(rows.flatMap((r) => (r.resellerId ? [r.resellerId] : [])))];
+    const [plans, resellers, live] = await Promise.all([
+      db.plan.findMany({ where: { id: { in: planIds } }, select: { id: true, code: true, name: true } }),
+      db.reseller.findMany({ where: { id: { in: resellerIds } }, select: { id: true, name: true } }),
+      this.liveFor(rows.map((r) => r.username), db),
+    ]);
+    return { plans: new Map(plans.map((p) => [p.id, p])), resellers: new Map(resellers.map((r) => [r.id, r.name])), live: new Map(live.map((l) => [l.username, l])) };
+  }
+
+  private liveFor(usernames: string[], db: Pick<Prisma.TransactionClient, '$queryRaw'>) {
+    if (usernames.length === 0) return Promise.resolve([] as (Live & { username: string })[]);
+    return db.$queryRaw<(Live & { username: string })[]>(Prisma.sql`
+      SELECT n.username, coalesce(u.closed_seconds, 0)::int AS seconds, coalesce(u.closed_octets, 0)::text AS octets, u.last_session_at AS "lastSessionAt",
+             EXISTS (SELECT 1 FROM radacct a WHERE a.username = n.username AND a.acctstoptime IS NULL
+                     AND coalesce(a.acctupdatetime, a.acctstarttime) > now() - ${Prisma.raw(ONLINE_WINDOW)}) AS online
+      FROM unnest(${usernames}::text[]) AS n(username)
+      LEFT JOIN voucher_usage u ON u.username = n.username`);
+  }
+
+  /** Usernames (among the subscribers a filter selects) with a session open and recently updated. */
+  private async onlineUsernames(where: Prisma.SubscriberWhereInput): Promise<string[]> {
+    const tenant = typeof where.tenantId === 'string' ? where.tenantId : null;
+    const reseller = typeof where.resellerId === 'string' ? where.resellerId : null;
+    const rows = await this.db.$queryRaw<{ username: string }[]>(Prisma.sql`
+      SELECT DISTINCT s.username FROM "Subscriber" s
+      WHERE (${tenant}::uuid IS NULL OR s."tenantId" = ${tenant}::uuid) AND (${reseller}::uuid IS NULL OR s."resellerId" = ${reseller}::uuid)
+        AND EXISTS (SELECT 1 FROM radacct a WHERE a.username = s.username AND a.acctstoptime IS NULL
+                    AND coalesce(a.acctupdatetime, a.acctstarttime) > now() - ${Prisma.raw(ONLINE_WINDOW)})`);
+    return rows.map((r) => r.username);
+  }
+}
+
+function requireKey(key: string | undefined): string {
+  if (!key) throw new BadRequestException('Idempotency-Key header: required to charge for the first period');
+  return key;
+}
+
+function normalizeMac(mac: string): string {
+  const hex = mac.replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+  return hex.match(/../g)!.join(':');
+}
+
+function tenderFor(tender: Renew['tender'], retailTotal: Decimal): { method: 'CASH'; received: string; change: string } | null {
+  if (!tender) return null;
+  const received = new Decimal(tender.received);
+  if (received.lt(retailTotal)) {
+    throw new CodedHttpException(HttpStatus.BAD_REQUEST, ErrorCode.TENDER_TOO_LOW, 'The cash received is less than the price', { retailTotal: retailTotal.toFixed(2), received: received.toFixed(2) });
+  }
+  return { method: tender.method, received: received.toFixed(2), change: received.minus(retailTotal).toFixed(2) };
+}

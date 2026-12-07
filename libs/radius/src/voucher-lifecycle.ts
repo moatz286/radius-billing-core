@@ -16,6 +16,8 @@ export interface LifecycleReport {
   activated: number;
   expired: number;
   depleted: number;
+  /** Subscribers whose paid period ended. */
+  subscribersExpired: number;
   /** Candidates left for the next call because the batch was full. */
   more: boolean;
 }
@@ -123,10 +125,33 @@ export async function depleteVouchers(db: PrismaClient, o: LifecycleOptions = {}
   return { depleted, more: over.length > limit };
 }
 
-/** All three, in the order a voucher moves through them. */
+/** ACTIVE subscribers past their paid period become EXPIRED, are refused at login, and are cut off if online. */
+export async function expireSubscribers(db: PrismaClient, o: LifecycleOptions = {}): Promise<{ expired: number; more: boolean }> {
+  const now = o.now ?? new Date();
+  const limit = batch(o);
+  const due = await db.subscriber.findMany({
+    where: { status: 'ACTIVE', expiresAt: { lte: now } },
+    select: { id: true, username: true },
+    orderBy: { expiresAt: 'asc' },
+    take: limit + 1,
+  });
+  const picked = due.slice(0, limit);
+  if (picked.length === 0) return { expired: 0, more: false };
+  const expired = await db.$transaction(async (tx) => {
+    const { count } = await tx.subscriber.updateMany({ where: { id: { in: picked.map((s) => s.id) }, status: 'ACTIVE', expiresAt: { lte: now } }, data: { status: 'EXPIRED' } });
+    const names = picked.map((s) => s.username);
+    await blockVouchers(tx, names);
+    await enqueueDisconnects(tx, names, 'subscription-expired', 'system');
+    return count;
+  });
+  return { expired, more: due.length > limit };
+}
+
+/** All of them, in the order a voucher moves through them, then subscribers. */
 export async function runVoucherLifecycle(db: PrismaClient, o: LifecycleOptions = {}): Promise<LifecycleReport> {
   const a = await activateVouchers(db, o);
   const e = await expireVouchers(db, o);
   const d = await depleteVouchers(db, o);
-  return { activated: a.activated, expired: e.expired, depleted: d.depleted, more: a.more || e.more || d.more };
+  const s = await expireSubscribers(db, o);
+  return { activated: a.activated, expired: e.expired, depleted: d.depleted, subscribersExpired: s.expired, more: a.more || e.more || d.more || s.more };
 }

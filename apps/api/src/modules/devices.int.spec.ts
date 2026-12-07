@@ -169,7 +169,7 @@ describe.skipIf(!TEST_DB_URL)('device health and provisioning', () => {
       const d = await make({ apiUser: 'billing', apiPassword: 'pw' });
       expect(d.radiusSecret).toMatch(/^[A-Za-z0-9_-]{24}$/);
       expect(d.missingSettings).toEqual([]);
-      expect(d.routerosScript).toContain(`/radius add service=hotspot address=10.200.0.1 secret="${d.radiusSecret}" src-address=${d.tunnelIp}`);
+      expect(d.routerosScript).toContain(`/radius add service=hotspot,ppp address=10.200.0.1 secret="${d.radiusSecret}" src-address=${d.tunnelIp}`);
       expect(d.routerosScript).toContain(`endpoint-address=hub.example.com endpoint-port=51820`);
       expect(d.routerosScript).toContain('policy=read,api');
     });

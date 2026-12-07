@@ -15,7 +15,8 @@ export const listSessionsSchema = z.object({
   tenantId: z.uuid().optional(),
   /** open: online now. closed: finished sessions. */
   state: z.enum(['open', 'closed']).default('open'),
-  username: z.string().trim().min(1).max(40).toUpperCase().optional(),
+  /** A voucher code (any case) or a subscriber's username. */
+  username: z.string().trim().min(1).max(40).optional(),
 });
 export type ListSessions = z.infer<typeof listSessionsSchema>;
 
@@ -44,8 +45,8 @@ export class SessionsService {
     const conditions: Prisma.Sql[] = [q.state === 'open' ? Prisma.sql`a.acctstoptime IS NULL` : Prisma.sql`a.acctstoptime IS NOT NULL`];
     if (!(user.role === 'SUPER_ADMIN' && !q.tenantId)) conditions.push(Prisma.sql`n."tenantId" = ${tenantScope(user, q.tenantId)}::uuid`);
     const reseller = resellerScope(user);
-    if (reseller) conditions.push(Prisma.sql`v."resellerId" = ${reseller}::uuid`);
-    if (q.username) conditions.push(Prisma.sql`a.username = ${q.username}`);
+    if (reseller) conditions.push(Prisma.sql`COALESCE(v."resellerId", s."resellerId") = ${reseller}::uuid`);
+    if (q.username) conditions.push(Prisma.sql`a.username IN (${q.username}, ${q.username.toUpperCase()}, ${q.username.toLowerCase()})`);
     if (q.cursor) conditions.push(Prisma.sql`a.radacctid < ${q.cursor}::bigint`);
 
     const rows = await this.db.$queryRaw<Row[]>(Prisma.sql`
@@ -57,7 +58,8 @@ export class SessionsService {
       FROM radacct a
       JOIN nas n ON n.nasname = host(a.nasipaddress)
       LEFT JOIN "Voucher" v ON v.username = a.username
-      LEFT JOIN "Plan" p ON p.id = v."planId"
+      LEFT JOIN "Subscriber" s ON s.username = a.username
+      LEFT JOIN "Plan" p ON p.id = COALESCE(v."planId", s."planId")
       WHERE ${Prisma.join(conditions, ' AND ')}
       ORDER BY a.radacctid DESC
       LIMIT ${q.limit + 1}`);

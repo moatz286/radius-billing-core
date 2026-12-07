@@ -36,7 +36,7 @@ export function presentTransaction(t: Transaction) {
 }
 
 /** 402: the sale would take the reseller past their credit limit. */
-class InsufficientFundsException extends HttpException {
+export class InsufficientFundsException extends HttpException {
   constructor(available: string) {
     super({ statusCode: 402, error: 'Payment Required', message: 'Insufficient balance', code: ErrorCode.WALLET_INSUFFICIENT, available }, 402);
   }

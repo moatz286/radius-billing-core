@@ -55,9 +55,11 @@ export function routerScript(d: ProvisionDevice, s: ProvisionSettings, radiusSec
     `/interface wireguard peers add interface=wg-billing public-key=${ros(hubKey)} endpoint-address=${host} endpoint-port=${port} allowed-address=${hubIp}/32 persistent-keepalive=25s comment="billing hub"`,
     '',
     '# 2. RADIUS: authentication, accounting, and accepting disconnects and speed changes.',
-    `/radius add service=hotspot address=${radiusIp} secret=${radiusSecret ? ros(radiusSecret) : ph('RADIUS shared secret')} src-address=${d.tunnelIp} timeout=3s comment="billing"`,
+    `/radius add service=hotspot,ppp address=${radiusIp} secret=${radiusSecret ? ros(radiusSecret) : ph('RADIUS shared secret')} src-address=${d.tunnelIp} timeout=3s comment="billing"`,
     '/radius incoming set accept=yes port=3799',
     '/ip hotspot profile set [find] use-radius=yes radius-accounting=yes radius-interim-update=received',
+    '# PPPoE subscribers: a local /ppp secret still wins; anyone else is checked by RADIUS.',
+    '/ppp aaa set use-radius=yes accounting=yes interim-update=5m',
   ];
   if (d.apiUser) {
     lines.push(

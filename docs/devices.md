@@ -69,9 +69,10 @@ FreeRADIUS reads devices when it starts or reloads (`SIGHUP`), so a new device w
 ## Router settings (RouterOS)
 
 ```
-/radius add service=hotspot address=<FreeRADIUS tunnel address> secret=<shared secret> src-address=<the device's tunnel address>
+/radius add service=hotspot,ppp address=<FreeRADIUS tunnel address> secret=<shared secret> src-address=<the device's tunnel address>
 /radius incoming set accept=yes port=3799
 /ip hotspot profile set [find] use-radius=yes radius-accounting=yes radius-interim-update=received
+/ppp aaa set use-radius=yes accounting=yes interim-update=5m      # PPPoE subscribers
 ```
 
 - `src-address` must be the tunnel address: FreeRADIUS records a session against the address its packets come from.

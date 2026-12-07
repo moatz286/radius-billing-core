@@ -170,7 +170,7 @@ describe.skipIf(!PG)('voucher lifecycle', () => {
       const code = await voucher(macPlan); // valid for one hour
       await session(code, 30); // first login 30 hours ago
       const report = await runVoucherLifecycle(db, { now: NOW });
-      expect(report).toEqual({ activated: 1, expired: 1, depleted: 0, more: false });
+      expect(report).toEqual({ activated: 1, expired: 1, depleted: 0, subscribersExpired: 0, more: false });
       expect((await get(code)).status).toBe('EXPIRED');
     });
   });
