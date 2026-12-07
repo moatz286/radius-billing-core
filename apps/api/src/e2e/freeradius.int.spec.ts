@@ -69,6 +69,9 @@ describe.skipIf(!TEST_DB_URL || !HOST)('FreeRADIUS end to end', () => {
       await login(code, 'WRONGPASS');
       const rows = await t.db.radpostauth.findMany({ where: { username: code }, orderBy: { id: 'asc' } });
       expect(rows.map((r) => r.reply)).toEqual(['Access-Accept', 'Access-Reject']);
+      // The password a user typed is never stored, neither the right one nor the wrong one.
+      expect(rows.map((r) => r.pass)).toEqual(['', '']);
+      expect(rows.flatMap((r) => Object.values(r)).map(String).join('|')).not.toContain('WRONGPASS');
     });
   });
 
