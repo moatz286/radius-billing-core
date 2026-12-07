@@ -4,7 +4,7 @@ import { pageSchema } from '../../common/pagination.js';
 
 /** Lowercase on purpose: the router sends the name as typed and the database compares exactly, so "Ali" and "ali" would be two logins. */
 export const usernameSchema = z.string().trim().regex(/^[a-z0-9][a-z0-9._-]{2,39}$/, '3-40 characters: lowercase letters, digits and . _ - (starting with a letter or digit)');
-const passwordSchema = z.string().min(6).max(64).regex(/^[\x21-\x7e]+$/, 'Printable characters without spaces');
+export const passwordSchema = z.string().min(6).max(64).regex(/^[\x21-\x7e]+$/, 'Printable characters without spaces');
 const macSchema = z.string().trim().regex(/^([0-9A-Fa-f]{2}[:-]?){5}[0-9A-Fa-f]{2}$/, 'Not a MAC address');
 const text = (max: number) => z.string().trim().max(max);
 

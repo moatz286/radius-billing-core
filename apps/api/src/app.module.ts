@@ -19,6 +19,7 @@ import { PaymentsModule } from './modules/payments/payments.module.js';
 import { SubscribersModule } from './modules/subscribers/subscribers.module.js';
 import { CardDesignsModule } from './modules/card-designs/card-designs.module.js';
 import { OutletsModule } from './modules/outlets/outlets.module.js';
+import { CustomerAppModule } from './modules/customer-app/customer-app.module.js';
 import { LogsModule } from './modules/logs/logs.module.js';
 import { ShiftsModule } from './modules/shifts/shifts.module.js';
 import { WebhooksModule } from './modules/webhooks/webhooks.module.js';
@@ -64,6 +65,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     WebhooksModule,
     ShiftsModule,
     LogsModule,
+    CustomerAppModule,
     OutletsModule,
     CardDesignsModule,
     SubscribersModule,

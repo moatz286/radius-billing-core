@@ -819,6 +819,11 @@ export class SubscribersService {
     return sub;
   }
 
+  /** The full presentation of one subscriber, for the customer app to pick from. */
+  presentOne(s: Subscriber) {
+    return this.present(s, this.db);
+  }
+
   private present(s: Subscriber, db: Pick<Prisma.TransactionClient, '$queryRaw' | 'plan' | 'reseller' | 'subscriberGroup'>) {
     return this.namesFor([s], db).then((n) => presentSubscriber(s, n));
   }

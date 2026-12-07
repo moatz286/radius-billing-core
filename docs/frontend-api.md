@@ -36,6 +36,9 @@ Every error is `{ "statusCode": 409, "error": "Conflict", "message": "…English
 | `SUBSCRIBER_ONLINE` | 409 | deleting a subscriber who is online | |
 | `SUBSCRIBER_NOT_ACTIVE` | 409 | buying an add-on for a subscriber who is not active | |
 | `SUBSCRIBER_BALANCE_INSUFFICIENT` | 402 | renewing from a balance that does not cover it (without `allowDebt`) | `available`, `retailTotal` |
+| `APP_NOT_ENABLED` | 403 | the provider has not switched the customer app on | |
+| `APP_PERMISSION_DENIED` | 403 | the provider has not allowed this in the customer app | `permission` |
+| `APP_ACCOUNT_LOCKED` | 429 | five wrong passwords in a row; try again in 15 minutes | |
 
 New codes may be added; existing ones are not renamed.
 
@@ -246,3 +249,20 @@ An **outlet** is a shop or point that cards are handed to for selling. It belong
 A sale (`POST /pos/sales`) and an admin's `POST /voucher-batches` take `outletId`. The outlet must be active and have the same owner as the sale: a reseller names one of their own, an admin one of the provider's own (404 otherwise). The same `Idempotency-Key` with another `outletId` is `IDEMPOTENCY_KEY_REUSED`.
 
 `stats`: `batches`; `cards` handed over (refunded ones left out); `unused` (not yet logged in); `used` (logged in at least once: active, expired or depleted); `handedValue` and `usedValue`, the cards at their plans' retail prices.
+
+## Customer app (`/app`)
+
+What a subscriber does for themselves, from a phone app or a web page. It is **a separate door from the staff's**: a customer signs in with their own RADIUS login, gets their own kind of token, and that token opens only `/app`. A staff token does not open `/app`, and a customer token does not open anything else (401).
+
+The provider chooses what customers may do, in `GET`/`PATCH /settings/customer-app` (admin): `enabled` (the master switch, **off by default**), `viewUsage`, `viewLedger`, `renew`, `buyAddOns`, `changePassword` (the defaults are `true, true, false, false, true`). Each request is checked against the provider's current settings, so switching one off takes effect at once; a refused one is 403 `APP_PERMISSION_DENIED` with the `permission` name, and while `enabled` is off everything is 403 `APP_NOT_ENABLED`.
+
+| Endpoint | Needs | |
+|---|---|---|
+| `POST /app/login` `{ username, password }` | | `{ accessToken, tokenType: "Bearer", expiresIn, expiresAt }`. A wrong password and an unknown name are the same 401. Five wrong passwords lock that username for 15 minutes (429 `APP_ACCOUNT_LOCKED`; counted per API server process). A suspended account is 409 `SUBSCRIBER_DISABLED`; a deleted one is 401. 10 a minute per address. |
+| `GET /app/me` | | their name, status, `plan`, `expiresAt`, `daysLeft`, `balance` (negative when they owe), `autoRenew`, `permissions`; and with `viewUsage`: `online`, `usage`, `quota`. Never the provider's notes, the reseller, the static IP or the bound MAC. |
+| `GET /app/ledger?limit=&cursor=` | `viewLedger` | their balance movements: `kind`, `amount`, `balanceAfter`, `createdAt` |
+| `POST /app/renew` `{ periods? }` (1-12) | `renew`, `Idempotency-Key` | one or more periods of their own plan, paid from their balance. **Never into debt:** 402 `SUBSCRIBER_BALANCE_INSUFFICIENT`. A reseller's customer draws the reseller's wallet at cost, as a renewal made at the counter does. Repeating a key does not charge twice (`replayed: true`). |
+| `GET /app/addons`, `POST /app/addons` `{ addOnId }` | `buyAddOns` (`Idempotency-Key` to buy) | extra data or time, paid from the balance, never into debt |
+| `POST /app/password` `{ currentPassword, newPassword }` | `changePassword` | needs the current one. It ends **every** session, this one too: sign in again. 10 a minute. |
+
+Tokens last 12 hours, with no refresh. A token also stops working when the account is suspended or deleted, the app is switched off, or the password changes. Customers top up through the provider (cash or transfer at a counter), not through the app.
