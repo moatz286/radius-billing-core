@@ -13,6 +13,8 @@ bodies, generated from the Zod schemas) and `/docs` is an interactive page. Use 
 (for example `npx openapi-typescript <base>/docs-json -o api.d.ts`). Response bodies are not described in it:
 those are in this guide and the other files in `docs/`.
 
+Customer reminders (settings, gateway test and the send log) are in `docs/reminders.md`.
+
 ## Errors
 
 Every error is `{ "statusCode": 409, "error": "Conflict", "message": "…English text…", "code": "SOME_CODE" }`.

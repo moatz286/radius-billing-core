@@ -122,7 +122,7 @@ jobs:
             access: --no-allow-unauthenticated
             extra: --no-cpu-throttling --min-instances 1 --max-instances 1
             # REDIS_URL points at Memorystore, so VPC_NETWORK and VPC_SUBNET must be set too.
-            secrets: DATABASE_URL=radius-database-url-ENV:latest,REDIS_URL=radius-redis-url-ENV:latest
+            secrets: DATABASE_URL=radius-database-url-ENV:latest,REDIS_URL=radius-redis-url-ENV:latest,SECRET_ENCRYPTION_KEY=radius-secret-key-ENV:latest
     steps:
       - uses: google-github-actions/auth@v2
         with:

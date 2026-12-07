@@ -18,6 +18,7 @@ import { NasModule } from './modules/nas/nas.module.js';
 import { PaymentsModule } from './modules/payments/payments.module.js';
 import { SubscribersModule } from './modules/subscribers/subscribers.module.js';
 import { CardDesignsModule } from './modules/card-designs/card-designs.module.js';
+import { MessagingModule } from './modules/messaging/messaging.module.js';
 import { StaffRolesModule } from './modules/staff-roles/staff-roles.module.js';
 import { OutletsModule } from './modules/outlets/outlets.module.js';
 import { CustomerAppModule } from './modules/customer-app/customer-app.module.js';
@@ -70,6 +71,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     OutletsModule,
     CardDesignsModule,
     StaffRolesModule,
+    MessagingModule,
     SubscribersModule,
     NasModule,
     TenantsModule,

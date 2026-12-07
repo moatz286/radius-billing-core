@@ -9,6 +9,7 @@ export const PERMISSIONS = {
   'subscribers.refund': 'Take back a renewal, activation or add-on',
   'subscribers.import': 'Import subscribers from a file',
   'subscribers.setup': 'Subscriber policies, groups, add-on packages and the customer app\'s settings',
+  'messaging.manage': 'The customer reminders: gateway, switches, texts, and the send log',
   'plans.manage': 'Create and edit plans',
   'devices.manage': 'Add, edit and remove routers and router groups',
   'resellers.manage': 'Create and edit resellers',

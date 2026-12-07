@@ -1,5 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { SecretBox } from '@app/crypto';
 import { DatabaseService } from '@app/database';
+import { queueReminders, sendPendingMessages } from '@app/messaging';
 import { applySpeedPolicies, autoRenewSubscribers, enforceSubscriberQuota, purgeExpiredSubscribers, purgeTrash, runVoucherLifecycle, suspendDebtors, type LifecycleReport } from '@app/radius';
 import { parseLifecycleConfig } from './lifecycle-config.js';
 
@@ -39,7 +41,22 @@ export class VoucherLifecycleService {
     if (total.activated + total.expired + total.depleted + total.subscribersExpired > 0) {
       this.logger.log(`Vouchers: ${total.activated} activated, ${total.expired} expired, ${total.depleted} depleted, ${total.subscribersExpired} subscriptions ended.`);
     }
+    await this.reminders();
     if (total.more) this.logger.warn('A voucher backlog remains; the next run continues.');
     return total;
+  }
+
+  /** Customer reminders: queue what is due, send what is waiting. A failure here never stops the lifecycle. */
+  private async reminders(): Promise<void> {
+    try {
+      const key = process.env.SECRET_ENCRYPTION_KEY;
+      const queued = await queueReminders(this.db);
+      const sent = await sendPendingMessages(this.db, { box: key ? new SecretBox(key) : null });
+      if (queued.queued + sent.sent + sent.failed + sent.retrying + sent.skipped > 0) {
+        this.logger.log(`Reminders: ${queued.queued} queued, ${sent.sent} sent, ${sent.retrying} to retry, ${sent.failed} failed, ${sent.skipped} skipped.`);
+      }
+    } catch (e) {
+      this.logger.error(`Reminders failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 }

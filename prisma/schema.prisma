@@ -753,3 +753,45 @@ model Outlet {
   @@unique([tenantId, name])
   @@index([resellerId])
 }
+
+enum MessageKind {
+  EXPIRY_SOON
+  EXPIRED
+  DEBT_SUSPENDED
+  TEST
+}
+
+enum MessageStatus {
+  PENDING
+  SENDING
+  SENT
+  FAILED
+  SKIPPED // not sent on purpose: no usable phone number, or reminders were switched off before it went out
+}
+
+/// One text message to a customer: queued by the job-worker, sent through the provider's chosen gateway, and kept as the send log.
+model MessageLog {
+  id            String        @id @default(uuid()) @db.Uuid
+  tenantId      String        @db.Uuid
+  subscriberId  String?       @db.Uuid // no foreign key: the log outlives a deleted subscriber
+  username      String?
+  phone         String?
+  kind          MessageKind
+  status        MessageStatus @default(PENDING)
+  body          String
+  provider      String?
+  providerRef   String? // the gateway's own id for the message
+  error         String?
+  attempts      Int           @default(0)
+  nextAttemptAt DateTime      @default(now())
+  claimedAt     DateTime?
+  /// What this message is for ("expiry-soon:<subscriber>:<period end>"), so the same reminder is never queued twice.
+  dedupeKey     String?
+  createdAt     DateTime      @default(now())
+  sentAt        DateTime?
+
+  @@unique([tenantId, dedupeKey])
+  @@index([tenantId, createdAt])
+  @@index([status, nextAttemptAt])
+  @@index([tenantId, subscriberId])
+}

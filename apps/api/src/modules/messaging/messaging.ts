@@ -1,0 +1,225 @@
+import { BadRequestException, Body, Controller, Get, HttpCode, Injectable, NotFoundException, Param, Patch, Post, Query, ServiceUnavailableException } from '@nestjs/common';
+import { CurrentUser } from '@nestjs/authentication';
+import { isIP } from 'node:net';
+import { z } from 'zod';
+import { CryptoService, SecretBox } from '@app/crypto';
+import { DatabaseService, type Prisma } from '@app/database';
+import { DEFAULT_TEMPLATES, TEMPLATE_KINDS, TEMPLATE_PLACEHOLDERS, normalisePhone, providerReady, readReminders, sendTestMessage, type ReminderSettings } from '@app/messaging';
+import { tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { Staff } from '../../common/staff.decorator.js';
+import { AuditService } from '../audit/audit.service.js';
+import type { AuthUser } from '../auth/auth-user.js';
+
+/** A gateway address must be a public https one: this server will POST customers' names and numbers to it. */
+export function checkGatewayUrl(raw: string, allowInsecure = process.env.NODE_ENV === 'test'): string | null {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return 'Not a valid address';
+  }
+  if (u.protocol !== 'https:' && !(allowInsecure && u.protocol === 'http:')) return 'The gateway address must start with https://';
+  if (allowInsecure) return null;
+  if (u.protocol !== 'https:') return 'The gateway address must start with https://';
+  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return 'The gateway address must be a public address';
+  const v = isIP(host);
+  if (v === 4) {
+    const [a, b] = host.split('.').map(Number) as [number, number];
+    if (a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) return 'The gateway address must be a public address';
+  }
+  if (v === 6 && (host === '::1' || host === '::' || /^f[cd]/.test(host) || host.startsWith('fe80'))) return 'The gateway address must be a public address';
+  return null;
+}
+
+const tenantQuery = z.object({ tenantId: z.uuid().optional() });
+const text = (max: number) => z.string().trim().min(1).max(max);
+
+export const patchRemindersSchema = z
+  .object({
+    tenantId: z.uuid().optional(),
+    enabled: z.boolean(),
+    provider: z.enum(['webhook', 'twilio']).nullable(),
+    countryCode: z.string().regex(/^\d{1,4}$/, 'Digits only, without +'),
+    webhook: z
+      .object({
+        url: z.string().trim().max(500).refine((v) => checkGatewayUrl(v) === null, { message: 'Must be a public https address' }).nullable(),
+        /** Sent as a bearer token. null removes it. */
+        secret: z.string().min(1).max(500).nullable(),
+      })
+      .partial(),
+    twilio: z.object({ accountSid: text(100).nullable(), from: text(40).nullable(), channel: z.enum(['sms', 'whatsapp']), authToken: z.string().min(1).max(200).nullable() }).partial(),
+    triggers: z
+      .object({
+        expirySoon: z.object({ enabled: z.boolean(), daysBefore: z.number().int().min(1).max(30) }).partial(),
+        expired: z.object({ enabled: z.boolean() }).partial(),
+        debtSuspended: z.object({ enabled: z.boolean() }).partial(),
+      })
+      .partial(),
+    /** A text replaces the default; null goes back to the default. */
+    templates: z.object({ expirySoon: text(500).nullable(), expired: text(500).nullable(), debtSuspended: text(500).nullable() }).partial(),
+  })
+  .partial()
+  .refine((v) => Object.keys(v).filter((k) => k !== 'tenantId').length > 0, 'Nothing to update');
+export type PatchReminders = z.infer<typeof patchRemindersSchema>;
+
+export const testSchema = z.object({ tenantId: z.uuid().optional(), phone: text(40), text: text(500).default('Test message from your billing system') });
+
+export const listMessagesSchema = z.object({
+  tenantId: z.uuid().optional(),
+  status: z.enum(['PENDING', 'SENDING', 'SENT', 'FAILED', 'SKIPPED']).optional(),
+  kind: z.enum(['EXPIRY_SOON', 'EXPIRED', 'DEBT_SUSPENDED', 'TEST']).optional(),
+  subscriberId: z.uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  cursor: z.uuid().optional(),
+});
+
+/** What a client may see: the secrets are never returned, only whether they are set. */
+function present(s: ReminderSettings) {
+  return {
+    enabled: s.enabled,
+    provider: s.provider,
+    ready: providerReady(s),
+    countryCode: s.countryCode,
+    webhook: { url: s.webhook.url, secretSet: !!s.webhook.secretEnc },
+    twilio: { accountSid: s.twilio.accountSid, from: s.twilio.from, channel: s.twilio.channel, authTokenSet: !!s.twilio.authTokenEnc },
+    triggers: s.triggers,
+    templates: s.templates,
+    defaultTemplates: DEFAULT_TEMPLATES,
+    placeholders: TEMPLATE_PLACEHOLDERS,
+  };
+}
+
+function presentMessage(m: { id: string; subscriberId: string | null; username: string | null; phone: string | null; kind: string; status: string; body: string; provider: string | null; error: string | null; attempts: number; nextAttemptAt: Date; createdAt: Date; sentAt: Date | null }) {
+  return { id: m.id, subscriberId: m.subscriberId, username: m.username, phone: m.phone, kind: m.kind, status: m.status, body: m.body, provider: m.provider, error: m.error, attempts: m.attempts, nextAttemptAt: m.status === 'PENDING' ? m.nextAttemptAt : null, createdAt: m.createdAt, sentAt: m.sentAt };
+}
+
+@Injectable()
+export class MessagingService {
+  constructor(
+    private readonly db: DatabaseService,
+    private readonly crypto: CryptoService,
+    private readonly audit: AuditService,
+  ) {}
+
+  private async settingsOf(tenantId: string): Promise<ReminderSettings> {
+    return readReminders((await this.db.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { settings: true } })).settings);
+  }
+
+  async get(user: AuthUser, tenantId?: string) {
+    return present(await this.settingsOf(tenantScope(user, tenantId)));
+  }
+
+  /** Changes only what is sent. Secrets are encrypted before they are stored and never come back out. */
+  async patch(user: AuthUser, input: PatchReminders) {
+    const id = tenantScope(user, input.tenantId);
+    const cur = await this.settingsOf(id);
+    const next: ReminderSettings = structuredClone(cur);
+    if (input.enabled !== undefined) next.enabled = input.enabled;
+    if (input.provider !== undefined) next.provider = input.provider;
+    if (input.countryCode !== undefined) next.countryCode = input.countryCode;
+    if (input.webhook) {
+      if (input.webhook.url !== undefined) next.webhook.url = input.webhook.url;
+      if (input.webhook.secret !== undefined) next.webhook.secretEnc = input.webhook.secret === null ? null : this.seal(input.webhook.secret);
+    }
+    if (input.twilio) {
+      const t = input.twilio;
+      if (t.accountSid !== undefined) next.twilio.accountSid = t.accountSid;
+      if (t.from !== undefined) next.twilio.from = t.from;
+      if (t.channel !== undefined) next.twilio.channel = t.channel;
+      if (t.authToken !== undefined) next.twilio.authTokenEnc = t.authToken === null ? null : this.seal(t.authToken);
+    }
+    if (input.triggers) {
+      const t = input.triggers;
+      Object.assign(next.triggers.expirySoon, t.expirySoon);
+      Object.assign(next.triggers.expired, t.expired);
+      Object.assign(next.triggers.debtSuspended, t.debtSuspended);
+    }
+    if (input.templates) {
+      for (const k of TEMPLATE_KINDS) {
+        const v = input.templates[k];
+        if (v === null) delete next.templates[k];
+        else if (v !== undefined) next.templates[k] = v;
+      }
+    }
+    if (next.enabled && !providerReady(next)) throw new BadRequestException('Set up the gateway before switching reminders on');
+    await this.db.$transaction(async (tx) => {
+      // One atomic write of just this key, so a concurrent change to another setting is not overwritten.
+      await tx.$executeRaw`UPDATE "Tenant" SET settings = jsonb_set(coalesce(settings, '{}'::jsonb), '{reminders}', ${JSON.stringify(next)}::jsonb) WHERE id = ${id}::uuid`;
+      const changed = Object.keys(input).filter((k) => k !== 'tenantId');
+      // The secrets themselves are left out of the record.
+      await this.audit.record({ tenantId: id, actor: user.id, action: 'tenant.reminder-settings', entity: 'Tenant', entityId: id, meta: { changed, enabled: next.enabled, provider: next.provider } }, tx);
+    });
+    return present(next);
+  }
+
+  private seal(plain: string): string {
+    if (!this.crypto.isConfigured) throw new ServiceUnavailableException('Storing gateway secrets is not configured on this server');
+    return this.crypto.encrypt(plain);
+  }
+
+  /** Sends one message now so the gateway can be checked before switching reminders on. */
+  async test(user: AuthUser, input: z.infer<typeof testSchema>) {
+    const id = tenantScope(user, input.tenantId);
+    const s = await this.settingsOf(id);
+    if (!providerReady(s)) throw new BadRequestException('Set up the gateway first');
+    if (!normalisePhone(input.phone, s.countryCode)) throw new BadRequestException('The phone number is not a valid number');
+    const key = process.env.SECRET_ENCRYPTION_KEY;
+    const row = await sendTestMessage(this.db, { tenantId: id, phone: input.phone, text: input.text, box: key ? new SecretBox(key) : null });
+    await this.audit.record({ tenantId: id, actor: user.id, action: 'tenant.reminder-test', entity: 'MessageLog', entityId: row.id, meta: { status: row.status } });
+    return presentMessage(row);
+  }
+
+  async list(user: AuthUser, q: z.infer<typeof listMessagesSchema>) {
+    const tenantId = tenantScope(user, q.tenantId);
+    const where: Prisma.MessageLogWhereInput = { tenantId, ...(q.status ? { status: q.status } : {}), ...(q.kind ? { kind: q.kind } : {}), ...(q.subscriberId ? { subscriberId: q.subscriberId } : {}) };
+    const rows = await this.db.messageLog.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: q.limit + 1, ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}) });
+    const page = rows.slice(0, q.limit);
+    return { items: page.map(presentMessage), nextCursor: rows.length > q.limit ? page[page.length - 1]!.id : null };
+  }
+
+  /** Puts a failed message back in the queue for another three tries. */
+  async retry(user: AuthUser, id: string, tenantId?: string) {
+    tenantId = tenantScope(user, tenantId);
+    const { count } = await this.db.messageLog.updateMany({ where: { id, tenantId, status: 'FAILED', kind: { not: 'TEST' } }, data: { status: 'PENDING', attempts: 0, nextAttemptAt: new Date(), error: null } });
+    if (count === 0) throw new NotFoundException('No failed message with that id');
+    return presentMessage(await this.db.messageLog.findUniqueOrThrow({ where: { id } }));
+  }
+}
+
+@Controller()
+export class MessagingController {
+  constructor(private readonly messaging: MessagingService) {}
+
+  @Staff('messaging.manage')
+  @Get('settings/reminders')
+  get(@CurrentUser() user: AuthUser, @Query({ schema: tenantQuery }) q: z.infer<typeof tenantQuery>) {
+    return this.messaging.get(user, q.tenantId);
+  }
+
+  @Staff('messaging.manage')
+  @Patch('settings/reminders')
+  patch(@CurrentUser() user: AuthUser, @Body({ schema: patchRemindersSchema }) body: PatchReminders) {
+    return this.messaging.patch(user, body);
+  }
+
+  @Staff('messaging.manage')
+  @Post('settings/reminders/test')
+  @HttpCode(200)
+  test(@CurrentUser() user: AuthUser, @Body({ schema: testSchema }) body: z.infer<typeof testSchema>) {
+    return this.messaging.test(user, body);
+  }
+
+  @Staff('messaging.manage')
+  @Get('messages')
+  list(@CurrentUser() user: AuthUser, @Query({ schema: listMessagesSchema }) q: z.infer<typeof listMessagesSchema>) {
+    return this.messaging.list(user, q);
+  }
+
+  @Staff('messaging.manage')
+  @Post('messages/:id/retry')
+  @HttpCode(200)
+  retry(@CurrentUser() user: AuthUser, @Param('id') id: string, @Query({ schema: tenantQuery }) q: z.infer<typeof tenantQuery>) {
+    return this.messaging.retry(user, id, q.tenantId);
+  }
+}
