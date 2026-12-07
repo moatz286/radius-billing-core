@@ -203,3 +203,12 @@ A plan (`POST /plans`, `PATCH /plans/:id`, and every plan returned) has an optio
 ```
 `null` means no burst. All five values are required together; the burst speed may not be lower than the plan speed (400), and a threshold may not be higher than its burst speed (400).
 `PATCH` with `"burst": null` removes it. Changing a burst, like changing a speed, updates sessions already online.
+
+## Distributor revenue (`/reports/distributors`)
+
+For a period (`from`, `to`: Khartoum days, default the last 30; at most 366 days), what each distributor (reseller) sold and what it cost them. A sale has two prices: **retail** (what the customer pays) and **cost** (what the distributor's wallet was charged after their discount). The difference is the distributor's **margin**. Voucher sales and subscription activations/renewals (including automatic ones) count; refunds give both prices back.
+
+- `GET /reports/distributors?from=&to=&resellerId=` → `{ from, to, items, totals }`. Every distributor of the provider has an item (zeros if idle): `sales`, `retailTotal`, `walletCost`, `refunds`, `refundedRetail`, `refundedCost`, **`netRetail`**, **`netCost`**, **`margin`** (net of refunds), `topUps`, `adjustments` (the period's wallet credits), `balance` and `creditLimit` (now), `discountPct`. A reseller gets only their own item.
+- `GET /reports/distributors/:id/log?from=&to=&type=&limit=&cursor=` → the ledger, newest first, `{ items, nextCursor }`. `type` is `VOUCHER_SALE`, `SUBSCRIPTION`, `REFUND`, `TOPUP` or `ADJUSTMENT`. Each line: `amount` (the wallet's movement), `retail` and `margin` (null for money that is not a sale; negative on a refund), `balanceAfter`, `planCode`, `quantity`, `subscriber`, `batchId`, `refundOf`, `auto`, `note`, `createdBy`. The margins of the lines add up to the summary's. A reseller reaches only their own log (404 for another's).
+
+Sales an admin makes directly (no wallet involved) are not a distributor's and are in `/reports/sales`.

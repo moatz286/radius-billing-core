@@ -1,13 +1,18 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Param, Query } from '@nestjs/common';
+import { z } from 'zod';
 import { CurrentUser } from '@nestjs/authentication';
 import { Can } from '@nestjs/authorization';
 import { AccessPolicy } from '../../common/access.policy.js';
 import type { AuthUser } from '../auth/auth-user.js';
+import { DistributorsService, distributorLogSchema, distributorsQuerySchema, type DistributorLog, type DistributorsQuery } from './distributors.service.js';
 import { ReportsService, rangeSchema, type Range } from './reports.service.js';
 
 @Controller('reports')
 export class ReportsController {
-  constructor(private readonly reports: ReportsService) {}
+  constructor(
+    private readonly reports: ReportsService,
+    private readonly distributors: DistributorsService,
+  ) {}
 
   @Can(AccessPolicy, 'tenantAdmin')
   @Get('summary')
@@ -25,5 +30,19 @@ export class ReportsController {
   @Get('usage')
   usage(@CurrentUser() user: AuthUser, @Query({ schema: rangeSchema }) query: Range) {
     return this.reports.usage(user, query);
+  }
+
+  /** Per distributor, for a period: sales at retail and at cost, margin, refunds, top-ups, balance. A reseller sees only their own row. */
+  @Can(AccessPolicy, 'seller')
+  @Get('distributors')
+  distributorSummary(@CurrentUser() user: AuthUser, @Query({ schema: distributorsQuerySchema }) query: DistributorsQuery) {
+    return this.distributors.summary(user, query);
+  }
+
+  /** One distributor's revenue log. */
+  @Can(AccessPolicy, 'seller')
+  @Get('distributors/:id/log')
+  distributorLog(@CurrentUser() user: AuthUser, @Param('id', { schema: z.uuid() }) id: string, @Query({ schema: distributorLogSchema }) query: DistributorLog) {
+    return this.distributors.log(user, id, query);
   }
 }
