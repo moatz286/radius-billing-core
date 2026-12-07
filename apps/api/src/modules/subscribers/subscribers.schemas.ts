@@ -25,6 +25,8 @@ export const createSubscriberSchema = z.object({
   boundMac: macSchema.optional(),
   /** Charge for the first period and start it now (needs an Idempotency-Key). With false the login stays closed until the first renewal. */
   activate: z.boolean().default(true),
+  /** Renew from the customer's balance when the period ends. */
+  autoRenew: z.boolean().default(false),
 });
 export type CreateSubscriber = z.infer<typeof createSubscriberSchema>;
 
@@ -40,6 +42,8 @@ export const updateSubscriberSchema = z
     planId: z.uuid(),
     /** Hands the customer to a reseller, or back to the provider with null (admin only). */
     resellerId: z.uuid().nullable(),
+    /** Renew one period from the customer's balance when it ends (never into debt). */
+    autoRenew: z.boolean(),
   })
   .partial()
   .refine((v) => Object.keys(v).length > 0, 'Nothing to update');
@@ -87,6 +91,8 @@ export const listSubscribersSchema = pageSchema.extend({
   online: bool.optional(),
   /** Owing money (true) or not (false). */
   debtors: bool.optional(),
+  /** Set to renew automatically (true) or not (false). */
+  autoRenew: bool.optional(),
   /** Active, and the paid period ends within this many days. */
   expiringInDays: z.coerce.number().int().min(1).max(365).optional(),
 });
@@ -105,7 +111,7 @@ export const BULK_MAX = 500;
 const bulkFilter = listSubscribersSchema.omit({ limit: true, cursor: true, tenantId: true });
 export const bulkSchema = z
   .object({
-    action: z.enum(['renew', 'disconnect', 'disable', 'enable', 'changePlan', 'assignReseller', 'setExpiry', 'delete', 'addBalance', 'addDebt']),
+    action: z.enum(['renew', 'disconnect', 'disable', 'enable', 'changePlan', 'assignReseller', 'setExpiry', 'delete', 'addBalance', 'addDebt', 'setAutoRenew']),
     tenantId: z.uuid().optional(),
     /** Either these subscribers... */
     ids: z.array(z.uuid()).min(1).max(BULK_MAX).optional(),
@@ -120,12 +126,15 @@ export const bulkSchema = z
     amount: amountSchema.optional(),
     note: text(200).optional(),
     method: z.enum(['CASH', 'TRANSFER']).optional(),
+    /** For setAutoRenew. */
+    enabled: z.boolean().optional(),
   })
   .superRefine((v, ctx) => {
     const need = (ok: boolean, path: string, message: string) => ok || ctx.addIssue({ code: 'custom', path: [path], message });
     need(!!v.ids !== !!v.filter, 'ids', 'Give either ids or filter, not both and not neither');
     if (v.action === 'changePlan') need(!!v.planId, 'planId', 'planId is required');
     if (v.action === 'assignReseller') need(v.resellerId !== undefined, 'resellerId', 'resellerId is required (null for the provider)');
+    if (v.action === 'setAutoRenew') need(v.enabled !== undefined, 'enabled', 'enabled is required');
     if (v.action === 'setExpiry') need(!!v.expiresAt, 'expiresAt', 'expiresAt is required');
     if (v.action === 'addBalance' || v.action === 'addDebt') need(!!v.amount, 'amount', 'amount is required');
   });

@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { DatabaseService } from '@app/database';
-import { enforceSubscriberQuota, purgeExpiredSubscribers, runVoucherLifecycle, suspendDebtors, type LifecycleReport } from '@app/radius';
+import { autoRenewSubscribers, enforceSubscriberQuota, purgeExpiredSubscribers, runVoucherLifecycle, suspendDebtors, type LifecycleReport } from '@app/radius';
 import { parseLifecycleConfig } from './lifecycle-config.js';
 
 @Injectable()
@@ -13,6 +13,9 @@ export class VoucherLifecycleService {
   async run(): Promise<LifecycleReport> {
     const config = parseLifecycleConfig(process.env);
     const total: LifecycleReport = { activated: 0, expired: 0, depleted: 0, subscribersExpired: 0, more: false };
+    // First, so a customer who pays by balance is renewed before the same run would end the period.
+    const auto = await autoRenewSubscribers(this.db);
+    if (auto.renewed + auto.failed > 0) this.logger.log(`Subscribers: ${auto.renewed} renewed automatically, ${auto.failed} refused.`);
     for (let round = 0; round < config.maxRounds; round++) {
       const r = await runVoucherLifecycle(this.db, { batchSize: config.batchSize, lookbackHours: config.lookbackHours });
       total.activated += r.activated;

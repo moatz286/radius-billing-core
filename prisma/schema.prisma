@@ -578,32 +578,36 @@ enum SubscriberService {
 /// A customer with a standing login (PPPoE or hotspot) who renews a plan, unlike a voucher, which is used once.
 /// The login itself lives in radcheck / radusergroup under `username`, exactly as a voucher's does.
 model Subscriber {
-  id             String                    @id @default(uuid()) @db.Uuid
-  tenantId       String                    @db.Uuid
-  resellerId     String?                   @db.Uuid
-  planId         String                    @db.Uuid
-  username       String                    @unique // the RADIUS login; lowercase, unique across vouchers too
-  fullName       String
-  phone          String?
-  address        String?
-  notes          String?
-  service        SubscriberService         @default(PPPOE)
-  status         SubscriberStatus          @default(PENDING)
-  staticIp       String? // Framed-IP-Address
-  boundMac       String? // Calling-Station-Id
-  activatedAt    DateTime? // first activation
-  expiresAt      DateTime?
-  balance        Decimal                   @default(0) @db.Decimal(14, 2) // credit when positive, debt when negative
-  debtSince      DateTime? // when the balance last went below zero
-  disabledReason SubscriberDisabledReason?
-  createdAt      DateTime                  @default(now())
-  updatedAt      DateTime                  @updatedAt
+  id                String                    @id @default(uuid()) @db.Uuid
+  tenantId          String                    @db.Uuid
+  resellerId        String?                   @db.Uuid
+  planId            String                    @db.Uuid
+  username          String                    @unique // the RADIUS login; lowercase, unique across vouchers too
+  fullName          String
+  phone             String?
+  address           String?
+  notes             String?
+  service           SubscriberService         @default(PPPOE)
+  status            SubscriberStatus          @default(PENDING)
+  staticIp          String? // Framed-IP-Address
+  boundMac          String? // Calling-Station-Id
+  activatedAt       DateTime? // first activation
+  expiresAt         DateTime?
+  balance           Decimal                   @default(0) @db.Decimal(14, 2) // credit when positive, debt when negative
+  debtSince         DateTime? // when the balance last went below zero
+  disabledReason    SubscriberDisabledReason?
+  autoRenew         Boolean                   @default(false) // renew from the balance when the period ends
+  autoRenewError    String? // why the last automatic renewal did not happen
+  autoRenewFailedAt DateTime?
+  createdAt         DateTime                  @default(now())
+  updatedAt         DateTime                  @updatedAt
 
   @@index([tenantId, status])
   @@index([tenantId, expiresAt])
   @@index([resellerId, createdAt])
   @@index([planId])
   @@index([tenantId, debtSince])
+  @@index([autoRenew, expiresAt])
 }
 
 enum SubscriberEntryKind {

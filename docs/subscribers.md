@@ -131,6 +131,7 @@ match, else 400): exactly one of them. Super admins add `tenantId`.
 | `setExpiry` | `expiresAt` | admin |
 | `addBalance` | `amount`, `note` | seller; needs `Idempotency-Key` |
 | `addDebt` | `amount`, `note` | admin; needs `Idempotency-Key` |
+| `setAutoRenew` | `enabled` (true/false) | seller (their own) |
 
 A reseller using an admin action gets 403 for the whole request. Otherwise every subscriber is its own transaction, so one failure never undoes or blocks the others:
 ```json
@@ -142,6 +143,17 @@ A reseller using an admin action gets 403 for the whole request. Otherwise every
 Results are in the order of `ids`. `code` is the same code the single endpoint would give (`SUBSCRIBER_DISABLED`, `SUBSCRIBER_ONLINE`, `WALLET_INSUFFICIENT`, …); another
 tenant's or another reseller's subscriber is `NOT_FOUND`. **Retrying a renewal with the same `Idempotency-Key` is safe**: those already renewed are not charged again,
 and the ones that failed are tried again.
+
+## Auto-renew
+
+Set `autoRenew: true` on create or `PATCH /subscribers/:id` (a seller for their own customers, an admin for any), or in bulk with `setAutoRenew`. The list filters with `?autoRenew=true|false`.
+
+When the paid period ends, the job-worker (every minute, before it would end the period) renews **one period of the plan the subscriber is on**, paid from their own balance:
+- It **never takes the customer into debt**. If the balance is below the plan price nothing is charged, `autoRenewError` is `BALANCE_INSUFFICIENT`, and the account expires as usual. A top-up is enough: the next run renews it, even after it expired.
+- A reseller's customer draws the reseller's wallet at cost (their discount applies), as a manual renewal does. If the wallet cannot cover it, `autoRenewError` is `WALLET_INSUFFICIENT` and it is retried after 30 minutes. Other values: `PLAN_INACTIVE` (the plan was retired; change it), `ERROR`.
+- The new period starts now and ends at the provider's expiry hour (`/settings/subscribers`); usage counters reset, as in a renewal.
+- It leaves a `SUBSCRIPTION` transaction (`createdBy: null`, no shift, `meta.auto: true`) and a `RENEWAL` ledger entry noted `auto-renew`. A disabled subscriber is not renewed.
+- Switching `autoRenew` off or on clears `autoRenewError`. The subscriber carries `autoRenew` and `autoRenewError`.
 
 ## Provider policies: `/settings/subscribers`
 

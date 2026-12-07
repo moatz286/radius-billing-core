@@ -69,6 +69,9 @@ export function presentSubscriber(s: Subscriber, names?: Names, now = new Date()
     debtSince: s.debtSince,
     /** Why a DISABLED account is locked: an admin did it, or the provider's debt policy. */
     disabledReason: s.status === 'DISABLED' ? s.disabledReason : null,
+    autoRenew: s.autoRenew,
+    /** Why the last automatic renewal did not happen: BALANCE_INSUFFICIENT, WALLET_INSUFFICIENT, PLAN_INACTIVE or ERROR. */
+    autoRenewError: s.autoRenew ? s.autoRenewError : null,
     /** Whole days until the paid period ends (0 on the last day, negative once past); null before the first activation. */
     daysLeft: s.expiresAt ? Math.ceil((s.expiresAt.getTime() - now.getTime()) / DAY_MS) : null,
     createdAt: s.createdAt,
@@ -120,7 +123,7 @@ export class SubscribersService {
         const sub = await tx.subscriber.create({
           data: {
             tenantId, resellerId, planId: plan.id, username, fullName: input.fullName, phone: input.phone ?? null, address: input.address ?? null,
-            notes: input.notes ?? null, service: input.service, staticIp: input.staticIp ?? null, boundMac: input.boundMac ? normalizeMac(input.boundMac) : null,
+            notes: input.notes ?? null, service: input.service, autoRenew: input.autoRenew, staticIp: input.staticIp ?? null, boundMac: input.boundMac ? normalizeMac(input.boundMac) : null,
           },
         });
         await provisionSubscriber(tx, { username, password, radiusGroup: plan.radiusGroup, staticIp: sub.staticIp, mac: sub.boundMac });
@@ -324,6 +327,7 @@ export class SubscribersService {
         { phone: { contains: q.q } },
       ];
     }
+    if (q.autoRenew !== undefined) where.autoRenew = q.autoRenew;
     if (q.debtors !== undefined) where.balance = q.debtors ? { lt: 0 } : { gte: 0 };
     if (q.expiringInDays) {
       where.status = 'ACTIVE';
@@ -406,6 +410,9 @@ export class SubscribersService {
       if (resellerId && !(await this.db.reseller.findFirst({ where: { id: resellerId, tenantId: sub.tenantId, isActive: true } }))) throw new NotFoundException('Reseller not found');
     }
     const data: Prisma.SubscriberUncheckedUpdateInput = { fullName, phone, address, notes, staticIp, resellerId };
+    if (c.autoRenew !== undefined) {
+      Object.assign(data, { autoRenew: c.autoRenew, autoRenewError: null, autoRenewFailedAt: null }); // a fresh start either way
+    }
     if (boundMac !== undefined) data.boundMac = boundMac === null ? null : normalizeMac(boundMac);
     if (plan) data.planId = plan.id;
     const updated = await this.db.$transaction(async (tx) => {
@@ -678,7 +685,7 @@ export class SubscribersService {
    * the same Idempotency-Key for every subscriber, which is already unique per subscriber, so a retry never charges twice.
    */
   async bulk(user: AuthUser, input: Bulk, key: string | undefined) {
-    const adminOnly = !['renew', 'disconnect', 'addBalance'].includes(input.action);
+    const adminOnly = !['renew', 'disconnect', 'addBalance', 'setAutoRenew'].includes(input.action);
     if (adminOnly && user.role === 'RESELLER') throw new ForbiddenException('Only an admin does this to many subscribers');
     const idempotencyKey = ['renew', 'addBalance', 'addDebt'].includes(input.action) ? requireKey(key) : '';
     let ids = input.ids;
@@ -696,6 +703,7 @@ export class SubscribersService {
         case 'renew': return this.renew(user, id, { periods: input.periods ?? 1, planId: input.planId, payWith: input.payWith, allowDebt: input.allowDebt ?? false }, idempotencyKey);
         case 'addBalance': return this.addBalance(user, id, { amount: input.amount!, note: input.note, method: input.method ?? 'CASH' }, idempotencyKey);
         case 'addDebt': return this.addDebt(user, id, { amount: input.amount!, note: input.note, method: 'CASH' }, idempotencyKey);
+        case 'setAutoRenew': return this.update(user, id, { autoRenew: input.enabled! });
         case 'disconnect': return this.disconnect(user, id);
         case 'disable': return this.disable(user, id);
         case 'enable': return this.enable(user, id);
