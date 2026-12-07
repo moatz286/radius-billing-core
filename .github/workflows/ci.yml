@@ -51,6 +51,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # The lockfile is written by this npm; another minor resolves peer dependencies differently.
+      - run: npm install --global npm@10.9.8
       - run: npm ci
       - run: npm run prisma:generate
       - run: npx prisma validate
@@ -110,6 +112,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # The lockfile is written by this npm; another minor resolves peer dependencies differently.
+      - run: npm install --global npm@10.9.8
       - run: npm ci
       - run: npm run prisma:generate
       - run: infra/freeradius/e2e.sh
