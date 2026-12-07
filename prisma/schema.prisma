@@ -685,3 +685,17 @@ model NasGroup {
 
   @@unique([tenantId, name])
 }
+
+/// How a voucher card looks when printed: a size, colours, the text and which plan details to show. `config` is validated by the API.
+model CardDesign {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  name      String
+  layout    String   @default("A4") // A4 (a sheet of cards) | T58 | T80 (a thermal roll, one card a row)
+  config    Json
+  isDefault Boolean  @default(false) // at most one per provider (a unique index in the database)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, name])
+}

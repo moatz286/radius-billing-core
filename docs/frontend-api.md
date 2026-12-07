@@ -212,3 +212,20 @@ For a period (`from`, `to`: Khartoum days, default the last 30; at most 366 days
 - `GET /reports/distributors/:id/log?from=&to=&type=&limit=&cursor=` → the ledger, newest first, `{ items, nextCursor }`. `type` is `VOUCHER_SALE`, `SUBSCRIPTION`, `REFUND`, `TOPUP` or `ADJUSTMENT`. Each line: `amount` (the wallet's movement), `retail` and `margin` (null for money that is not a sale; negative on a refund), `balanceAfter`, `planCode`, `quantity`, `subscriber`, `batchId`, `refundOf`, `auto`, `note`, `createdBy`. The margins of the lines add up to the summary's. A reseller reaches only their own log (404 for another's).
 
 Sales an admin makes directly (no wallet involved) are not a distributor's and are in `/reports/sales`.
+
+## Card print designs (`/card-designs`)
+
+A **design** says how voucher cards look when printed. It is data, and the server turns a batch into a **printable page** (HTML and CSS sized in millimetres) that the browser prints or saves as a PDF; there is no PDF to download.
+
+| Endpoint | Who | |
+|---|---|---|
+| `POST /card-designs` `{ name, layout?, config?, isDefault? }` | admin | 409 if the name is taken |
+| `GET /card-designs`, `GET /card-designs/:id` | seller | the default first |
+| `PATCH /card-designs/:id` `{ name?, layout?, config?, isDefault? }` | admin | `config` replaces the whole config |
+| `DELETE /card-designs/:id` | admin | |
+| `GET /card-designs/:id/preview` | seller | `text/html`: sample cards |
+| `GET /batches/:id/print?designId=` | seller | `text/html`: the batch's cards. An admin prints any batch of the provider; a reseller only their own (404 otherwise) |
+
+`layout` is `A4` (a sheet of cards, `config.columns` across) or `T58` / `T80` (a thermal roll, one card a row, the width of the roll). With no `designId` the provider's default design is used (setting `isDefault` clears the previous one), else a plain design on the batch's own layout.
+
+`config` (every field optional, these are the defaults): `columns: 3`, `cardWidthMm: 62`, `cardHeightMm: 38`, `gapMm: 3`, `backgroundColor: "#ffffff"`, `textColor: "#111111"`, `accentColor: "#0b5ed7"`, `title: ""` (the provider's name), `footer: ""`, `logoUrl` (an `https` address), `fields: ["planName","price","validity"]` (any of `planName`, `price`, `validity`, `data`, `speed`, `uptime`, in the order printed), `codeLabel: "Code"`, `currency: ""`, `codeFontPt: 16`, `border: true`, `radiusMm: 2`. Colours are `#rrggbb`. Open the page in a tab or an iframe and call `print()`. The page carries a CSP that allows no script and only `https` images.

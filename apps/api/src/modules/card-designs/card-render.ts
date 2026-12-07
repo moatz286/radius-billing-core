@@ -1,0 +1,89 @@
+import { z } from 'zod';
+
+const color = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'A colour like #0b5ed7');
+
+export const designConfigSchema = z.object({
+  /** Cards across a sheet (A4 only; a thermal roll prints one a row). */
+  columns: z.number().int().min(1).max(6).default(3),
+  cardWidthMm: z.number().min(30).max(200).default(62),
+  cardHeightMm: z.number().min(20).max(120).default(38),
+  gapMm: z.number().min(0).max(20).default(3),
+  backgroundColor: color.default('#ffffff'),
+  textColor: color.default('#111111'),
+  accentColor: color.default('#0b5ed7'),
+  /** A line across the top: the provider's name. */
+  title: z.string().trim().max(60).default(''),
+  footer: z.string().trim().max(120).default(''),
+  /** https address of the provider's logo. */
+  logoUrl: z.url({ protocol: /^https$/ }).max(300).optional(),
+  /** Which details of the plan to print under the code, in this order. */
+  fields: z.array(z.enum(['planName', 'price', 'validity', 'data', 'speed', 'uptime'])).max(6).default(['planName', 'price', 'validity']),
+  codeLabel: z.string().trim().max(20).default('Code'),
+  currency: z.string().trim().max(8).default(''),
+  codeFontPt: z.number().min(8).max(40).default(16),
+  border: z.boolean().default(true),
+  radiusMm: z.number().min(0).max(10).default(2),
+});
+export type DesignConfig = z.infer<typeof designConfigSchema>;
+export const LAYOUTS = ['A4', 'T58', 'T80'] as const;
+export type Layout = (typeof LAYOUTS)[number];
+
+export interface CardPlan {
+  name: string;
+  price: string;
+  validitySeconds: number;
+  dataMiB: bigint | null;
+  uptimeSeconds: number | null;
+  downKbps: number;
+  upKbps: number;
+}
+
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+const span = (seconds: number) => {
+  if (seconds % 86_400 === 0) return `${seconds / 86_400} day${seconds === 86_400 ? '' : 's'}`;
+  if (seconds % 3600 === 0) return `${seconds / 3600} hour${seconds === 3600 ? '' : 's'}`;
+  return `${Math.round(seconds / 60)} min`;
+};
+const size = (mib: bigint) => (mib % 1024n === 0n ? `${mib / 1024n} GB` : `${mib} MB`);
+const mbps = (kbps: number) => `${+(kbps / 1000).toFixed(2)} Mbps`;
+
+function details(plan: CardPlan, c: DesignConfig): string[] {
+  const out: string[] = [];
+  for (const f of c.fields) {
+    if (f === 'planName') out.push(plan.name);
+    if (f === 'price') out.push(`${plan.price}${c.currency ? ` ${c.currency}` : ''}`);
+    if (f === 'validity') out.push(`Valid ${span(plan.validitySeconds)}`);
+    if (f === 'data') out.push(plan.dataMiB === null ? 'Unlimited data' : size(plan.dataMiB));
+    if (f === 'uptime' && plan.uptimeSeconds !== null) out.push(`${span(plan.uptimeSeconds)} online`);
+    if (f === 'speed') out.push(`${mbps(plan.downKbps)} / ${mbps(plan.upKbps)}`);
+  }
+  return out;
+}
+
+/**
+ * A printable page of cards: plain HTML and CSS, sized in millimetres, that a browser prints or saves as PDF. Everything that came from
+ * a person or the database is escaped; colours and sizes are validated numbers and hex values.
+ */
+export function renderCards(o: { layout: Layout; config: DesignConfig; plan: CardPlan; codes: string[]; title: string }): string {
+  const c = o.config;
+  const thermal = o.layout !== 'A4';
+  const pageW = o.layout === 'T58' ? 58 : 80;
+  const cardW = thermal ? pageW - 4 : c.cardWidthMm;
+  const lines = details(o.plan, c);
+  const card = (code: string) => `<div class="card">${c.logoUrl ? `<img class="logo" src="${esc(c.logoUrl)}" alt="">` : ''}${c.title ? `<div class="title">${esc(c.title)}</div>` : ''}<div class="label">${esc(c.codeLabel)}</div><div class="code">${esc(code)}</div>${lines.length ? `<div class="info">${lines.map((l) => `<span>${esc(l)}</span>`).join('')}</div>` : ''}${c.footer ? `<div class="footer">${esc(c.footer)}</div>` : ''}</div>`;
+  const css = `
+@page { ${thermal ? `size: ${pageW}mm auto; margin: 0` : 'size: A4; margin: 8mm'} }
+* { box-sizing: border-box }
+body { margin: 0; font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif; color: ${c.textColor} }
+.sheet { display: ${thermal ? 'block' : 'grid'}; ${thermal ? `padding: 2mm; width: ${pageW}mm` : `grid-template-columns: repeat(${c.columns}, ${cardW}mm); gap: ${c.gapMm}mm; justify-content: start`} }
+.card { width: ${cardW}mm; ${thermal ? '' : `height: ${c.cardHeightMm}mm;`} ${thermal ? 'margin-bottom: 2mm;' : ''} padding: 2.5mm; background: ${c.backgroundColor}; ${c.border ? `border: 0.3mm solid ${c.accentColor};` : ''} border-radius: ${c.radiusMm}mm; overflow: hidden; break-inside: avoid; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center }
+.logo { max-height: 8mm; max-width: 80%; margin-bottom: 1mm }
+.title { font-weight: 700; font-size: 10pt; color: ${c.accentColor} }
+.label { font-size: 7pt; opacity: .7; margin-top: 1mm }
+.code { font-family: ui-monospace, Menlo, Consolas, monospace; font-weight: 700; font-size: ${c.codeFontPt}pt; letter-spacing: .06em; direction: ltr; word-break: break-all }
+.info { display: flex; flex-wrap: wrap; gap: 0 2.5mm; justify-content: center; font-size: 8pt; margin-top: 1.5mm }
+.footer { font-size: 7pt; opacity: .75; margin-top: 1.5mm }
+@media screen { body { background: #eee; padding: 6mm } .card { box-shadow: 0 0 2px #0004 } }`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(o.title)}</title><style>${css}</style></head><body><div class="sheet">${o.codes.map(card).join('')}</div></body></html>`;
+}
