@@ -36,6 +36,10 @@ admin (the whole tenant; direct sales). Locking, deleting and changing a plan wi
 | `GET /subscribers/:id/ledger` | the subscriber's own ledger, newest first: `{ balance, items, nextCursor }` |
 | `POST /subscribers/:id/usage` | admin: record consumption by hand, `{ "mode": "add"\|"set", "usedMiB"?, "usedSeconds"? }` + `Idempotency-Key` |
 | `POST /subscribers/:id/quota` | admin: grant extra for the rest of this period, `{ "extraMiB"?, "extraSeconds"? }` + `Idempotency-Key` |
+| `GET /subscribers/:id/usage-history` | traffic per Khartoum day for charts, see "Usage history" |
+| `GET /subscribers/:id/sessions` | the session history, newest first, paged |
+| `GET /subscribers/:id/sessions/export` | the same as a CSV |
+| `GET /reports/subscribers/top-usage` | the heaviest users of a range |
 | `POST /subscribers/import` | admin: move customers in from a CSV, see "Import" |
 | `POST /subscribers/:id/charges/:transactionId/refund` | admin: take back a renewal, an activation or an add-on, see "Refunds" |
 | `POST /subscribers/:id/addons` | buy an add-on package (needs `Idempotency-Key`), see below |
@@ -75,6 +79,15 @@ admin (the whole tenant; direct sales). Locking, deleting and changing a plan wi
 - Errors: 402 `WALLET_INSUFFICIENT`, 400 `TENDER_TOO_LOW`, 409 `SUBSCRIBER_DISABLED`, 409 `IDEMPOTENCY_KEY_REUSED`. A retry returns the same result with `"replayed": true`.
 - The ledger row is `SUBSCRIPTION` (`GET /transactions?type=SUBSCRIPTION`), linked to the subscriber and the cashier's open shift, so shifts count it.
   A renewal can be refunded, see "Refunds".
+
+## Usage history
+
+All four take `from` and `to` (Khartoum days, `2026-12-01`; default the last 30 days, at most 366) and are visible to whoever can see the subscriber (a reseller only their own).
+
+- `GET /subscribers/:id/usage-history` → `{ subscriberId, username, from, to, totals, days }`. `days` has one entry for **every** day in the range (zeros included, so a chart needs no gap filling): `{ day, sessions, seconds, inputOctets, outputOctets }`. `totals` adds `averageBytesPerDay` and `busiestDay: { day, bytes }`. A session counts on the day it **started**. Days the nightly rollup has covered come from it (it outlives radacct's 13 months online); today and any day not rolled up yet are counted from the sessions.
+- `GET /subscribers/:id/sessions?limit&cursor` → `{ from, to, items, nextCursor }`, newest first, `limit` up to 200; pass `nextCursor` back as `cursor`. Items are as in `recentSessions` of the subscriber: `startedAt, stoppedAt, seconds, inputOctets, outputOctets, ip, mac, device, terminateCause`. `inputOctets` is what the customer **sent** (upload) and `outputOctets` what they **received** (download), as the router counts them.
+- `GET /subscribers/:id/sessions/export` → a CSV (UTF-8 with a byte order mark, Khartoum time, up to 10,000 sessions) with download and upload columns.
+- `GET /reports/subscribers/top-usage?sort=bytes|seconds&limit&planId&groupId` → `{ from, to, sort, items: [{ rank, subscriberId, username, fullName, planCode, sessions, seconds, inputOctets, outputOctets, totalBytes }] }`. For a reseller it covers only their own customers.
 
 ## Import
 
