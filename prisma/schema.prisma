@@ -869,3 +869,43 @@ model ProviderInvoice {
   @@index([status, dueAt])
   @@index([tenantId, periodStart])
 }
+
+enum ProviderPaymentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+/// Where a super admin's providers send their package payments: shown to the providers that super admin owns.
+model PlatformAccount {
+  ownerId       String   @id @db.Uuid
+  bankName      String
+  accountName   String
+  accountNumber String
+  note          String?
+  updatedAt     DateTime @updatedAt
+}
+
+/// A provider's proof that it paid one of its package invoices: a receipt picture and the bank reference, for the platform owner to accept or refuse.
+/// The partial unique indexes (see the migration) allow one waiting receipt per invoice and one live use of a reference.
+model ProviderPayment {
+  id           String                @id @default(uuid()) @db.Uuid
+  tenantId     String                @db.Uuid
+  invoiceId    String                @db.Uuid
+  amount       Decimal               @db.Decimal(14, 2)
+  reference    String
+  note         String?
+  storageKey   String
+  mimeType     String
+  sizeBytes    Int
+  sha256       String
+  status       ProviderPaymentStatus @default(PENDING)
+  rejectReason String?
+  submittedBy  String
+  decidedBy    String?
+  decidedAt    DateTime?
+  createdAt    DateTime              @default(now())
+
+  @@index([tenantId, createdAt])
+  @@index([status, createdAt])
+}

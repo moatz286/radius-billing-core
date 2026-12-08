@@ -2,7 +2,7 @@ import { Body, ConflictException, Controller, Get, Injectable, Module, NotFoundE
 import { CurrentUser } from '@nestjs/authentication';
 import { Can } from '@nestjs/authorization';
 import { z } from 'zod';
-import { DatabaseModule, DatabaseService, type ProviderBilling, type ProviderInvoice } from '@app/database';
+import { DatabaseModule, DatabaseService, type Prisma, type ProviderBilling, type ProviderInvoice } from '@app/database';
 import { firstInvoice, liftSuspensionIfSettled } from '@app/radius';
 import { AccessPolicy } from '../../common/access.policy.js';
 import { tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
@@ -73,13 +73,16 @@ export class ProviderBillingService {
     const inv = await this.db.providerInvoice.findUnique({ where: { id } });
     if (!inv || !user.tenantIds?.includes(inv.tenantId)) throw new NotFoundException('Invoice not found');
     if (inv.status !== 'OPEN') throw new ConflictException(`This invoice is already ${inv.status.toLowerCase()}`);
-    const lifted = await this.db.$transaction(async (tx) => {
-      const r = await tx.providerInvoice.updateMany({ where: { id, status: 'OPEN' }, data: { status: 'PAID', paidAt: new Date(), method: input.method, reference: input.reference ?? null, note: input.note ?? null, recordedBy: user.id } });
-      if (r.count === 0) throw new ConflictException('This invoice was just settled');
-      await this.audit.record({ tenantId: inv.tenantId, actor: user.id, action: 'provider-invoice.pay', entity: 'ProviderInvoice', entityId: id, meta: { amount: inv.amount.toString(), method: input.method } }, tx);
-      return liftSuspensionIfSettled(tx, inv.tenantId);
-    });
+    const lifted = await this.db.$transaction((tx) => this.settle(tx, inv, user.id, input));
     return { ...presentInvoice((await this.db.providerInvoice.findUniqueOrThrow({ where: { id } }))), suspensionLifted: lifted };
+  }
+
+  /** Marks one open invoice paid inside the caller's transaction, and lifts a suspension it was the cause of. */
+  async settle(tx: Prisma.TransactionClient, inv: ProviderInvoice, actor: string, input: z.infer<typeof payInvoiceSchema>): Promise<boolean> {
+    const r = await tx.providerInvoice.updateMany({ where: { id: inv.id, status: 'OPEN' }, data: { status: 'PAID', paidAt: new Date(), method: input.method, reference: input.reference ?? null, note: input.note ?? null, recordedBy: actor } });
+    if (r.count === 0) throw new ConflictException('This invoice was just settled');
+    await this.audit.record({ tenantId: inv.tenantId, actor, action: 'provider-invoice.pay', entity: 'ProviderInvoice', entityId: inv.id, meta: { amount: inv.amount.toString(), method: input.method } }, tx);
+    return liftSuspensionIfSettled(tx, inv.tenantId);
   }
 
   async void(user: AuthUser, id: string) {
@@ -149,5 +152,5 @@ export class ProviderBillingController {
   }
 }
 
-@Module({ imports: [DatabaseModule], controllers: [ProviderBillingController], providers: [ProviderBillingService] })
+@Module({ imports: [DatabaseModule], controllers: [ProviderBillingController], providers: [ProviderBillingService], exports: [ProviderBillingService] })
 export class ProviderBillingModule {}

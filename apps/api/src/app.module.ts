@@ -12,6 +12,7 @@ import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { TenantsModule } from './modules/tenants/tenants.module.js';
 import { PlatformModule } from './modules/platform/platform.js';
+import { ProviderPaymentsModule } from './modules/provider-payments/provider-payments.js';
 import { UsersModule } from './modules/users/users.module.js';
 import { ReportsModule } from './modules/reports/reports.module.js';
 import { SessionsModule } from './modules/sessions/sessions.module.js';
@@ -83,6 +84,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     NasModule,
     TenantsModule,
     PlatformModule,
+    ProviderPaymentsModule,
     UsersModule,
     SessionsModule,
     ReportsModule,
