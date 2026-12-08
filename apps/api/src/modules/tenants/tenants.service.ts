@@ -32,8 +32,12 @@ export class TenantsService {
         return presentTenant(tenant);
       });
     } catch (e) {
-      if (isUniqueViolation(e, 'email')) throw conflict(ErrorCode.EMAIL_TAKEN, 'A user with this email already exists');
-      if (isUniqueViolation(e)) throw conflict(ErrorCode.TENANT_SLUG_TAKEN, `The address "${input.slug}" is taken`);
+      if (isUniqueViolation(e)) {
+        // The driver does not always say which column collided, so ask the database rather than guess.
+        const emailUsed = isUniqueViolation(e, 'email') || (await this.db.user.findUnique({ where: { email: input.admin.email }, select: { id: true } })) !== null;
+        if (emailUsed) throw conflict(ErrorCode.EMAIL_TAKEN, 'A user with this email already exists');
+        throw conflict(ErrorCode.TENANT_SLUG_TAKEN, `The address "${input.slug}" is taken`);
+      }
       throw e;
     }
   }
