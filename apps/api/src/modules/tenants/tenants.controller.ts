@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
 import { CurrentUser } from '@nestjs/authentication';
 import { Can } from '@nestjs/authorization';
 import { z } from 'zod';
@@ -26,6 +26,12 @@ export class TenantsController {
   }
 
   @Can(AccessPolicy, 'superAdmin')
+  @Get('owners')
+  owners() {
+    return this.tenants.owners();
+  }
+
+  @Can(AccessPolicy, 'superAdmin')
   @Get(':id')
   get(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string) {
     return this.tenants.get(user, id);
@@ -35,5 +41,11 @@ export class TenantsController {
   @Patch(':id')
   update(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Body({ schema: updateTenantSchema }) body: UpdateTenant) {
     return this.tenants.update(user, id, body);
+  }
+
+  @Can(AccessPolicy, 'superAdmin')
+  @Delete(':id')
+  remove(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string) {
+    return this.tenants.remove(user, id);
   }
 }

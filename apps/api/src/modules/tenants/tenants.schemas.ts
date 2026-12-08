@@ -18,6 +18,8 @@ export const updateTenantSchema = z
     name: z.string().trim().min(1).max(120),
     currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/),
     status: z.enum(['ACTIVE', 'SUSPENDED']),
+    /** Moves the provider to another platform owner (a super admin). Only its current owner may. */
+    ownerId: z.uuid(),
   })
   .partial()
   .refine((v) => Object.keys(v).length > 0, 'Nothing to update');

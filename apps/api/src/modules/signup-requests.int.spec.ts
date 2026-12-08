@@ -108,6 +108,45 @@ describe.skipIf(!TEST_DB_URL)('provider sign-up requests', () => {
       expect((await t.call('GET', `/tenants/${mine.id}`, { token: superAdmin.token })).status).toBe(200);
     });
 
+    it('moves a provider to another platform owner, only on the current owner\'s say', async () => {
+      const from = await t.user({ role: 'SUPER_ADMIN' });
+      const to = await t.user({ role: 'SUPER_ADMIN' });
+      const made = (await t.call('POST', '/tenants', { token: from.token, body: { slug: 'moving-net', name: 'Moving', currency: 'SDG', admin: { email: 'moving@example.com', password: 'a-long-password-1' } } })).body;
+      expect(made.ownerId).toBeTruthy();
+      expect((await t.call('GET', '/tenants/owners', { token: from.token })).body.map((o: { id: string }) => o.id)).toEqual(expect.arrayContaining([from.id, to.id]));
+      expect((await t.call('PATCH', `/tenants/${made.id}`, { token: to.token, body: { ownerId: to.id } })).status).toBe(404); // not theirs yet
+      const notOwner = await t.call('PATCH', `/tenants/${made.id}`, { token: from.token, body: { ownerId: made.id } }); // an id that is no platform owner
+      expect(notOwner.status).toBe(404);
+      expect(notOwner.body.code).toBe('OWNER_NOT_FOUND');
+      const moved = await t.call('PATCH', `/tenants/${made.id}`, { token: from.token, body: { ownerId: to.id } });
+      expect(moved.status).toBe(200);
+      expect((await t.call('GET', `/tenants/${made.id}`, { token: from.token })).status).toBe(404);
+      expect((await t.call('GET', `/tenants/${made.id}`, { token: to.token })).status).toBe(200);
+    });
+
+    it('deletes a provider that was never used, with its administrator, and refuses one that has vouchers', async () => {
+      const root = await t.user({ role: 'SUPER_ADMIN' });
+      const mk = (slug: string) => t.call('POST', '/tenants', { token: root.token, body: { slug, name: slug, currency: 'SDG', admin: { email: `${slug}@example.com`, password: 'a-long-password-1' } } });
+      const empty = (await mk('never-used')).body;
+      await t.call('PUT', `/tenants/${empty.id}/billing`, { token: root.token, body: { tier: 'P100' } });
+      expect((await t.call('DELETE', `/tenants/${empty.id}`, { token: root.token })).status).toBe(200);
+      expect((await t.call('GET', `/tenants/${empty.id}`, { token: root.token })).status).toBe(404);
+      expect((await t.call('POST', '/auth/login', { body: { email: 'never-used@example.com', password: 'a-long-password-1' } })).status).toBe(401);
+      expect(await t.db.providerInvoice.count({ where: { tenantId: empty.id } })).toBe(0);
+      expect(await t.db.auditLog.count({ where: { action: 'tenant.delete', entityId: empty.id } })).toBe(1);
+
+      const busy = (await mk('in-use')).body;
+      const admin = (await t.call('POST', '/auth/login', { body: { email: 'in-use@example.com', password: 'a-long-password-1' } })).body;
+      const plan = await t.plan(admin.accessToken, { code: 'DAY' });
+      expect((await t.call('POST', '/voucher-batches', { token: admin.accessToken, body: { planId: plan.id, quantity: 2 } })).status).toBe(201);
+      const refused = await t.call('DELETE', `/tenants/${busy.id}`, { token: root.token });
+      expect(refused.status).toBe(409);
+      expect(refused.body.code).toBe('TENANT_NOT_EMPTY');
+      expect((await t.call('GET', `/tenants/${busy.id}`, { token: root.token })).status).toBe(200);
+      const other = await t.user({ role: 'SUPER_ADMIN' });
+      expect((await t.call('DELETE', `/tenants/${busy.id}`, { token: other.token })).status).toBe(404);
+    });
+
     it('keeps one super admin out of another one\'s provider on every kind of endpoint', async () => {
       const mine = await t.user({ role: 'SUPER_ADMIN' });
       const rival = await t.user({ role: 'SUPER_ADMIN' });
