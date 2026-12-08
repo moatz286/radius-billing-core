@@ -61,6 +61,10 @@ model Tenant {
   status    String   @default("ACTIVE")
   settings  Json     @default("{}")
   createdAt DateTime @default(now())
+  /// The super admin who created the provider; null for one that signed up itself, which every super admin sees.
+  createdById String? @db.Uuid
+
+  @@index([createdById])
 }
 
 model User {

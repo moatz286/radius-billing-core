@@ -26,7 +26,7 @@ export class TenantsService {
     const passwordHash = await this.credentials.hash(input.admin.password);
     try {
       return await this.db.$transaction(async (tx) => {
-        const tenant = await tx.tenant.create({ data: { slug: input.slug, name: input.name, currency: input.currency } });
+        const tenant = await tx.tenant.create({ data: { slug: input.slug, name: input.name, currency: input.currency, createdById: user.role === 'SUPER_ADMIN' ? user.id : null } });
         await tx.user.create({ data: { role: 'TENANT_ADMIN', tenantId: tenant.id, email: input.admin.email, passwordHash } });
         await this.audit.record({ tenantId: tenant.id, actor: user.id, action: 'tenant.create', entity: 'Tenant', entityId: tenant.id, meta: { slug: tenant.slug } }, tx);
         return presentTenant(tenant);
@@ -42,18 +42,23 @@ export class TenantsService {
     }
   }
 
-  async list() {
-    return (await this.db.tenant.findMany({ orderBy: { createdAt: 'asc' } })).map(presentTenant);
+  /** A super admin works with the providers they created, and with those that signed up on their own. */
+  private visibleTo(user: AuthUser) {
+    return { OR: [{ createdById: user.id }, { createdById: null }] };
   }
 
-  async get(id: string) {
-    const t = await this.db.tenant.findUnique({ where: { id } });
+  async list(user: AuthUser) {
+    return (await this.db.tenant.findMany({ where: this.visibleTo(user), orderBy: { createdAt: 'asc' } })).map(presentTenant);
+  }
+
+  async get(user: AuthUser, id: string) {
+    const t = await this.db.tenant.findFirst({ where: { id, ...this.visibleTo(user) } });
     if (!t) throw new NotFoundException('Tenant not found');
     return presentTenant(t);
   }
 
   async update(user: AuthUser, id: string, changes: UpdateTenant) {
-    await this.get(id);
+    await this.get(user, id);
     return this.db.$transaction(async (tx) => {
       const t = await tx.tenant.update({ where: { id }, data: changes });
       await this.audit.record({ tenantId: id, actor: user.id, action: 'tenant.update', entity: 'Tenant', entityId: id, meta: { changed: Object.keys(changes) } }, tx);

@@ -87,4 +87,33 @@ describe.skipIf(!TEST_DB_URL)('provider sign-up requests', () => {
       expect(await t.db.tenant.count()).toBe(before);
     });
   });
+
+  describe('whose providers a super admin sees', () => {
+    it('shows each super admin the providers they created and those that signed up alone, and no one else\'s', async () => {
+      const other = await t.user({ role: 'SUPER_ADMIN' });
+      const mk = (who: { token: string }, slug: string) =>
+        t.call('POST', '/tenants', { token: who.token, body: { slug, name: slug, currency: 'SDG', admin: { email: `${slug}@example.com`, password: 'a-long-password-1' } } });
+      const mine = (await mk(superAdmin, 'owned-by-first')).body;
+      const theirs = (await mk(other, 'owned-by-second')).body;
+      const alone = (await t.call('POST', '/signup', { body: { companyName: 'Alone Net', contactName: 'Omar', email: `alone${++n}@example.com`, phone: '+249911111111', password: 'a-long-password-1', tier: 'P100', desiredSlug: 'alone-net' } })).body;
+      const ids = async (who: { token: string }) => (await t.call('GET', '/tenants', { token: who.token })).body.map((x: { slug: string }) => x.slug);
+      const first = await ids(superAdmin);
+      expect(first).toContain('owned-by-first');
+      expect(first).toContain(alone.slug);
+      expect(first).not.toContain('owned-by-second');
+      expect(await ids(other)).not.toContain('owned-by-first');
+      expect((await t.call('GET', `/tenants/${theirs.id}`, { token: superAdmin.token })).status).toBe(404);
+      expect((await t.call('PATCH', `/tenants/${theirs.id}`, { token: superAdmin.token, body: { name: 'Mine now' } })).status).toBe(404);
+      expect((await t.call('GET', `/tenants/${mine.id}`, { token: superAdmin.token })).status).toBe(200);
+    });
+
+    it('says the email is taken, by code, when a provider signs up with an email that is in use', async () => {
+      const email = `taken${++n}@example.com`;
+      const body = { companyName: 'Dup Net', contactName: 'Omar', email, phone: '+249911111111', password: 'a-long-password-1', tier: 'P100' };
+      expect((await t.call('POST', '/signup', { body })).status).toBe(201);
+      const again = await t.call('POST', '/signup', { body });
+      expect(again.status).toBe(409);
+      expect(again.body.code).toBe('EMAIL_TAKEN');
+    });
+  });
 });

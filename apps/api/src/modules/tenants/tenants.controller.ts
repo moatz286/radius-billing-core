@@ -21,14 +21,14 @@ export class TenantsController {
 
   @Can(AccessPolicy, 'superAdmin')
   @Get()
-  list() {
-    return this.tenants.list();
+  list(@CurrentUser() user: AuthUser) {
+    return this.tenants.list(user);
   }
 
   @Can(AccessPolicy, 'superAdmin')
   @Get(':id')
-  get(@Param('id', { schema: idSchema }) id: string) {
-    return this.tenants.get(id);
+  get(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string) {
+    return this.tenants.get(user, id);
   }
 
   @Can(AccessPolicy, 'superAdmin')
