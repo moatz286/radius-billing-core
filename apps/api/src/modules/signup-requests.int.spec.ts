@@ -89,7 +89,7 @@ describe.skipIf(!TEST_DB_URL)('provider sign-up requests', () => {
   });
 
   describe('whose providers a super admin sees', () => {
-    it('shows each super admin the providers they created and those that signed up alone, and no one else\'s', async () => {
+    it('shows each super admin the providers they created and those that signed up alone (the main owner\'s only), and no one else\'s', async () => {
       const other = await t.user({ role: 'SUPER_ADMIN' });
       const mk = (who: { token: string }, slug: string) =>
         t.call('POST', '/tenants', { token: who.token, body: { slug, name: slug, currency: 'SDG', admin: { email: `${slug}@example.com`, password: 'a-long-password-1' } } });
@@ -102,6 +102,7 @@ describe.skipIf(!TEST_DB_URL)('provider sign-up requests', () => {
       expect(first).toContain(alone.slug);
       expect(first).not.toContain('owned-by-second');
       expect(await ids(other)).not.toContain('owned-by-first');
+      expect(await ids(other)).not.toContain(alone.slug); // a self sign-up is the main (first) super admin's alone
       expect((await t.call('GET', `/tenants/${theirs.id}`, { token: superAdmin.token })).status).toBe(404);
       expect((await t.call('PATCH', `/tenants/${theirs.id}`, { token: superAdmin.token, body: { name: 'Mine now' } })).status).toBe(404);
       expect((await t.call('GET', `/tenants/${mine.id}`, { token: superAdmin.token })).status).toBe(200);

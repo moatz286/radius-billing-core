@@ -21,12 +21,13 @@ export class TenantsService {
   ) {}
 
   /** Onboards a provider with its first administrator. Platform operators only. */
-  async create(user: AuthUser, input: CreateTenant) {
+  /** `ownerId` assigns the provider to a super admin when the creator is not one (a self sign-up goes to the platform's main owner). */
+  async create(user: AuthUser, input: CreateTenant, ownerId?: string) {
     if (RESERVED.has(input.slug)) throw conflict(ErrorCode.TENANT_SLUG_RESERVED, `The address "${input.slug}" is reserved`);
     const passwordHash = await this.credentials.hash(input.admin.password);
     try {
       return await this.db.$transaction(async (tx) => {
-        const tenant = await tx.tenant.create({ data: { slug: input.slug, name: input.name, currency: input.currency, createdById: user.role === 'SUPER_ADMIN' ? user.id : null } });
+        const tenant = await tx.tenant.create({ data: { slug: input.slug, name: input.name, currency: input.currency, createdById: user.role === 'SUPER_ADMIN' ? user.id : (ownerId ?? null) } });
         await tx.user.create({ data: { role: 'TENANT_ADMIN', tenantId: tenant.id, email: input.admin.email, passwordHash } });
         await this.audit.record({ tenantId: tenant.id, actor: user.id, action: 'tenant.create', entity: 'Tenant', entityId: tenant.id, meta: { slug: tenant.slug } }, tx);
         return presentTenant(tenant);

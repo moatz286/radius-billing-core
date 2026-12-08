@@ -78,6 +78,7 @@ model User {
   isActive     Boolean   @default(true)
   lastLoginAt  DateTime?
   staffRoleId  String?   @db.Uuid // a TENANT_ADMIN with a role may do only what it lists; without one, everything
+  createdAt    DateTime  @default(now())
 }
 
 /// A set of things an administrator may do (see the permission catalog in the code), for staff who should not have the keys to everything.

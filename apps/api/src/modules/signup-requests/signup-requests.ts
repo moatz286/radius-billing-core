@@ -72,11 +72,13 @@ export class SignupRequestsService {
     if (recent >= 3) throw new HttpException('Too many attempts. Try again later.', 429);
     const base = input.desiredSlug ?? (slugBase(input.companyName).length >= 3 ? slugBase(input.companyName) : 'net');
     const actor = { id: 'signup' } as AuthUser;
+    // The main owner is the platform's first super admin: every self sign-up is theirs to see and bill.
+    const owner = await this.db.user.findFirst({ where: { role: 'SUPER_ADMIN', isActive: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true } });
     let tenant: { id: string; slug: string } | null = null;
     for (let i = 0; i < 4 && !tenant; i++) {
       const slug = i === 0 && input.desiredSlug ? base : i === 0 && slugBase(input.companyName).length >= 3 ? base : `${base}-${suffix()}`;
       try {
-        tenant = await this.tenants.create(actor, { slug, name: input.companyName, currency: 'SDG', admin: { email: input.email, password: input.password } });
+        tenant = await this.tenants.create(actor, { slug, name: input.companyName, currency: 'SDG', admin: { email: input.email, password: input.password } }, owner?.id);
       } catch (e) {
         const taken = e instanceof HttpException && (e.getResponse() as { code?: string }).code === 'TENANT_SLUG_TAKEN';
         if (!taken || input.desiredSlug) throw e; // a chosen address that is taken is the customer's to change
