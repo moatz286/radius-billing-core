@@ -1,4 +1,5 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { conflict, ErrorCode } from '../../common/api-error.js';
 import { DatabaseService, type Tenant } from '@app/database';
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -21,7 +22,7 @@ export class TenantsService {
 
   /** Onboards a provider with its first administrator. Platform operators only. */
   async create(user: AuthUser, input: CreateTenant) {
-    if (RESERVED.has(input.slug)) throw new ConflictException(`The address "${input.slug}" is reserved`);
+    if (RESERVED.has(input.slug)) throw conflict(ErrorCode.TENANT_SLUG_RESERVED, `The address "${input.slug}" is reserved`);
     const passwordHash = await this.credentials.hash(input.admin.password);
     try {
       return await this.db.$transaction(async (tx) => {
@@ -31,8 +32,8 @@ export class TenantsService {
         return presentTenant(tenant);
       });
     } catch (e) {
-      if (isUniqueViolation(e, 'email')) throw new ConflictException('A user with this email already exists');
-      if (isUniqueViolation(e)) throw new ConflictException(`The address "${input.slug}" is taken`);
+      if (isUniqueViolation(e, 'email')) throw conflict(ErrorCode.EMAIL_TAKEN, 'A user with this email already exists');
+      if (isUniqueViolation(e)) throw conflict(ErrorCode.TENANT_SLUG_TAKEN, `The address "${input.slug}" is taken`);
       throw e;
     }
   }

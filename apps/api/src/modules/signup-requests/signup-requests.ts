@@ -78,7 +78,7 @@ export class SignupRequestsService {
       try {
         tenant = await this.tenants.create(actor, { slug, name: input.companyName, currency: 'SDG', admin: { email: input.email, password: input.password } });
       } catch (e) {
-        const taken = e instanceof ConflictException && /taken/.test(e.message);
+        const taken = e instanceof HttpException && (e.getResponse() as { code?: string }).code === 'TENANT_SLUG_TAKEN';
         if (!taken || input.desiredSlug) throw e; // a chosen address that is taken is the customer's to change
       }
     }
