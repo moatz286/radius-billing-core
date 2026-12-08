@@ -822,3 +822,46 @@ model SignupRequest {
   @@index([status, createdAt])
   @@index([email, createdAt])
 }
+
+enum ProviderInvoiceStatus {
+  OPEN
+  PAID
+  VOID
+}
+
+/// What a provider pays the platform: its package and monthly price. A provider without a row is not billed (created by a super admin by hand).
+model ProviderBilling {
+  tenantId         String   @id @db.Uuid
+  tier             String
+  price            Decimal  @db.Decimal(14, 2)
+  /// Days after an invoice's due date before the provider is suspended.
+  graceDays        Int      @default(3)
+  /// Whether the job issues next month's invoice by itself.
+  autoInvoice      Boolean  @default(true)
+  /// True while the provider is suspended by this billing (not by hand), so paying lifts it.
+  suspendedForDebt Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+/// One month of a provider's package. The first one is issued at sign-up and is due after a trial.
+model ProviderInvoice {
+  id          String                @id @default(uuid()) @db.Uuid
+  tenantId    String                @db.Uuid
+  tier        String
+  amount      Decimal               @db.Decimal(14, 2)
+  periodStart DateTime
+  periodEnd   DateTime
+  dueAt       DateTime
+  status      ProviderInvoiceStatus @default(OPEN)
+  paidAt      DateTime?
+  method      String?
+  reference   String?
+  note        String?
+  recordedBy  String?
+  createdAt   DateTime              @default(now())
+
+  @@unique([tenantId, periodStart])
+  @@index([status, dueAt])
+  @@index([tenantId, periodStart])
+}

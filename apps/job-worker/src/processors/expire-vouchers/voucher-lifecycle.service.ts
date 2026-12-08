@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { SecretBox } from '@app/crypto';
 import { DatabaseService } from '@app/database';
 import { queueReminders, sendPendingMessages } from '@app/messaging';
-import { applySpeedPolicies, autoRenewSubscribers, enforceSubscriberQuota, purgeExpiredSubscribers, purgeTrash, runVoucherLifecycle, suspendDebtors, type LifecycleReport } from '@app/radius';
+import { applySpeedPolicies, runProviderBilling, autoRenewSubscribers, enforceSubscriberQuota, purgeExpiredSubscribers, purgeTrash, runVoucherLifecycle, suspendDebtors, type LifecycleReport } from '@app/radius';
 import { parseLifecycleConfig } from './lifecycle-config.js';
 
 @Injectable()
@@ -41,9 +41,20 @@ export class VoucherLifecycleService {
     if (total.activated + total.expired + total.depleted + total.subscribersExpired > 0) {
       this.logger.log(`Vouchers: ${total.activated} activated, ${total.expired} expired, ${total.depleted} depleted, ${total.subscribersExpired} subscriptions ended.`);
     }
+    await this.providerBilling();
     await this.reminders();
     if (total.more) this.logger.warn('A voucher backlog remains; the next run continues.');
     return total;
+  }
+
+  /** The platform's own billing of providers: invoices due soon, and suspension of those who have not paid. Never stops the lifecycle. */
+  private async providerBilling(): Promise<void> {
+    try {
+      const r = await runProviderBilling(this.db);
+      if (r.issued + r.suspended > 0) this.logger.log(`Provider billing: ${r.issued} invoice(s) issued, ${r.suspended} provider(s) suspended for non-payment.`);
+    } catch (e) {
+      this.logger.error(`Provider billing failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   /** Customer reminders: queue what is due, send what is waiting. A failure here never stops the lifecycle. */

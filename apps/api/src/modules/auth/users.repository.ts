@@ -29,7 +29,7 @@ export class UsersRepository {
   /** An active user, or null. Called on every request, so a deactivated account stops at once. */
   async findActiveById(id: string): Promise<AuthUser | null> {
     const u = await this.db.user.findFirst({ where: { id, isActive: true } });
-    if (!u || !(await this.resellerIsActive(u))) return null;
+    if (!u || !(await this.resellerIsActive(u)) || !(await this.tenantIsActive(u))) return null;
     return toAuthUser(u, await this.permissionsOf(u));
   }
 
@@ -37,6 +37,12 @@ export class UsersRepository {
   private async permissionsOf(u: UserRow): Promise<string[] | null> {
     if (u.role !== 'TENANT_ADMIN' || !u.staffRoleId) return null;
     return (await this.db.staffRole.findUnique({ where: { id: u.staffRoleId }, select: { permissions: true } }))?.permissions ?? [];
+  }
+
+  /** A suspended provider (unpaid package, or by a super admin) is shut out with all its staff and resellers. Platform staff have no provider. */
+  private async tenantIsActive(u: UserRow): Promise<boolean> {
+    if (!u.tenantId) return true;
+    return (await this.db.tenant.count({ where: { id: u.tenantId, status: 'ACTIVE' } })) > 0;
   }
 
   /** A reseller account works only while its reseller does: deactivating one cuts off its staff. */
@@ -49,7 +55,7 @@ export class UsersRepository {
   /** The user and their hash, for sign-in only. The hash never leaves this module's callers' scope. */
   async findCredentials(email: string): Promise<{ user: AuthUser; passwordHash: string } | null> {
     const u = await this.db.user.findFirst({ where: { email: email.toLowerCase(), isActive: true } });
-    return u && (await this.resellerIsActive(u)) ? { user: toAuthUser(u, await this.permissionsOf(u)), passwordHash: u.passwordHash } : null;
+    return u && (await this.resellerIsActive(u)) && (await this.tenantIsActive(u)) ? { user: toAuthUser(u, await this.permissionsOf(u)), passwordHash: u.passwordHash } : null;
   }
 
   /** True when this token was signed out. A primary-key lookup, made on every request. */

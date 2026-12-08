@@ -22,6 +22,7 @@ import { MessagingModule } from './modules/messaging/messaging.module.js';
 import { StaffRolesModule } from './modules/staff-roles/staff-roles.module.js';
 import { OutletsModule } from './modules/outlets/outlets.module.js';
 import { TenantLimitsModule } from './modules/tenant-limits/tenant-limits.js';
+import { ProviderBillingModule } from './modules/provider-billing/provider-billing.js';
 import { SignupRequestsModule } from './modules/signup-requests/signup-requests.module.js';
 import { CustomerAppModule } from './modules/customer-app/customer-app.module.js';
 import { LogsModule } from './modules/logs/logs.module.js';
@@ -72,6 +73,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     CustomerAppModule,
     OutletsModule,
     SignupRequestsModule,
+    ProviderBillingModule,
     TenantLimitsModule,
     CardDesignsModule,
     StaffRolesModule,

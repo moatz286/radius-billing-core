@@ -9,7 +9,8 @@ import type { AuthUser } from '../auth/auth-user.js';
 import { AuditService } from '../audit/audit.service.js';
 import { TenantLimitsService } from '../tenant-limits/tenant-limits.js';
 import { TenantsService } from '../tenants/tenants.service.js';
-import { PLATFORM_TIERS } from './platform-tiers.js';
+import { firstInvoice } from '@app/radius';
+import { PLATFORM_TIERS, tierLimits } from './platform-tiers.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 export const signupSchema = z.object({
@@ -82,7 +83,11 @@ export class SignupRequestsService {
       }
     }
     if (!tenant) throw new ConflictException('Could not find a free address. Try again.');
-    await this.limits.write(tenant.id, PLATFORM_TIERS[input.tier]!, 'signup');
+    const tier = PLATFORM_TIERS[input.tier]!;
+    await this.limits.write(tenant.id, tierLimits(tier), 'signup');
+    // Billing starts now: the first month is due after a trial; the job issues each next one and suspends on non-payment.
+    await this.db.providerBilling.create({ data: { tenantId: tenant.id, tier: input.tier, price: tier.price } });
+    await this.db.providerInvoice.create({ data: firstInvoice(tenant.id, input.tier, tier.price) });
     await this.db.signupRequest.create({
       data: { companyName: input.companyName, contactName: input.contactName, email: input.email, phone: input.phone, tier: input.tier, desiredSlug: tenant.slug, status: 'APPROVED', note: 'Self-service sign-up: provider created automatically.' },
     });
