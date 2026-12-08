@@ -5,6 +5,7 @@ describe.skipIf(!TEST_DB_URL)('staff roles: administrators who may do only part 
   let t: TestApp;
   let tenant: { id: string };
   let admin: { id: string; token: string };
+  let owner: { token: string };
   let plan: any;
   let n = 0;
   const PASSWORD = 'a-long-staff-password-1';
@@ -13,15 +14,16 @@ describe.skipIf(!TEST_DB_URL)('staff roles: administrators who may do only part 
     t = await startTestApp('radius_api_staffroles_test');
     tenant = await t.tenant('staffroles');
     admin = await t.user({ role: 'TENANT_ADMIN', tenantId: tenant.id });
+    owner = await t.user({ role: 'SUPER_ADMIN' });
     plan = await t.plan(admin.token, { code: 'SR1', price: '1000', validitySeconds: 30 * 86_400 });
   }, 180_000);
   afterAll(() => t?.close());
 
-  const role = (body: Record<string, unknown>, token = admin.token) => t.call('POST', '/staff-roles', { token, body: { name: `Role ${++n}`, permissions: [], ...body } });
+  const role = (body: Record<string, unknown>, token = owner.token) => t.call('POST', '/staff-roles', { token, body: { tenantId: tenant.id, name: `Role ${++n}`, permissions: [], ...body } });
   /** An administrator limited by a role, signed in. */
   const staff = async (roleId: string | null) => {
     const email = `staff${++n}-${Date.now()}@example.com`;
-    const made = await t.call('POST', '/users', { token: admin.token, body: { email, password: PASSWORD, ...(roleId && { staffRoleId: roleId }) } });
+    const made = await t.call('POST', '/users', { token: owner.token, body: { tenantId: tenant.id, email, password: PASSWORD, ...(roleId && { staffRoleId: roleId }) } });
     expect(made.status).toBe(201);
     const login = await t.call('POST', '/auth/login', { body: { email, password: PASSWORD } });
     expect(login.status).toBe(200);
@@ -39,10 +41,10 @@ describe.skipIf(!TEST_DB_URL)('staff roles: administrators who may do only part 
     expect(made.body).toMatchObject({ name: 'Cashier lead', permissions: ['plans.manage', 'subscribers.refund'], users: 0 }); // sorted, no duplicates
     expect((await role({ name: 'Cashier lead' })).status).toBe(409);
     expect((await role({ permissions: ['everything'] })).status).toBe(400);
-    const patched = await t.call('PATCH', `/staff-roles/${made.body.id}`, { token: admin.token, body: { permissions: ['plans.manage'], description: null } });
+    const patched = await t.call('PATCH', `/staff-roles/${made.body.id}`, { token: owner.token, body: { permissions: ['plans.manage'], description: null } });
     expect(patched.body).toMatchObject({ permissions: ['plans.manage'], description: null });
     expect((await t.call('GET', '/staff-roles', { token: admin.token })).body.map((r: any) => r.name)).toContain('Cashier lead');
-    expect((await t.call('PATCH', `/staff-roles/${made.body.id}`, { token: admin.token, body: {} })).status).toBe(400);
+    expect((await t.call('PATCH', `/staff-roles/${made.body.id}`, { token: owner.token, body: {} })).status).toBe(400);
   });
 
   it('limits an administrator to what the role names, everything else being refused', async () => {
@@ -97,9 +99,9 @@ describe.skipIf(!TEST_DB_URL)('staff roles: administrators who may do only part 
     const target = (await sub()).subscriber;
     const disable = () => t.call('POST', `/subscribers/${target.id}/disable`, { token: s.token, body: {} });
     expect((await disable()).status).toBe(403);
-    await t.call('PATCH', `/staff-roles/${r.id}`, { token: admin.token, body: { permissions: ['subscribers.suspend'] } });
+    await t.call('PATCH', `/staff-roles/${r.id}`, { token: owner.token, body: { permissions: ['subscribers.suspend'] } });
     expect((await disable()).status).toBe(201);
-    await t.call('PATCH', `/staff-roles/${r.id}`, { token: admin.token, body: { permissions: [] } });
+    await t.call('PATCH', `/staff-roles/${r.id}`, { token: owner.token, body: { permissions: [] } });
     expect((await t.call('POST', `/subscribers/${target.id}/enable`, { token: s.token, body: {} })).status).toBe(403);
     await t.db.staffRole.delete({ where: { id: r.id } }); // removed behind the API's back
     expect((await t.call('GET', '/auth/me', { token: s.token })).body.permissions).toEqual([]);
@@ -114,7 +116,7 @@ describe.skipIf(!TEST_DB_URL)('staff roles: administrators who may do only part 
     expect((await t.call('PATCH', `/subscribers/${target.id}`, { token: s.token, body: { fullName: 'Renamed' } })).status).toBe(200); // ordinary edits are open
     expect((await t.call('POST', '/subscribers/bulk', { token: s.token, body: { action: 'disable', ids: [target.id] } })).status).toBe(403);
     expect((await t.call('POST', '/subscribers/bulk', { token: s.token, body: { action: 'delete', ids: [target.id] } })).status).toBe(403);
-    await t.call('PATCH', `/staff-roles/${plain.id}`, { token: admin.token, body: { permissions: ['subscribers.adjust'] } });
+    await t.call('PATCH', `/staff-roles/${plain.id}`, { token: owner.token, body: { permissions: ['subscribers.adjust'] } });
     expect((await t.call('PATCH', `/subscribers/${target.id}`, { token: s.token, body: { planId: plan2.id } })).status).toBe(200);
   });
 
@@ -122,21 +124,21 @@ describe.skipIf(!TEST_DB_URL)('staff roles: administrators who may do only part 
     const r = (await role({ permissions: ['plans.manage'] })).body;
     const otherTenant = await t.tenant('staffroles-other');
     const otherAdmin = await t.user({ role: 'TENANT_ADMIN', tenantId: otherTenant.id });
-    const foreign = (await role({ name: 'Theirs', permissions: [] }, otherAdmin.token)).body;
+    const foreign = (await role({ name: 'Theirs', permissions: [], tenantId: otherTenant.id })).body;
     const email = `x${++n}@example.com`;
-    expect((await t.call('POST', '/users', { token: admin.token, body: { email, password: PASSWORD, staffRoleId: foreign.id } })).status).toBe(404);
+    expect((await t.call('POST', '/users', { token: owner.token, body: { tenantId: tenant.id, email, password: PASSWORD, staffRoleId: foreign.id } })).status).toBe(404);
     const s = await staff(r.id);
     expect((await t.call('GET', '/staff-roles', { token: admin.token })).body.find((x: any) => x.id === r.id).users).toBe(1);
-    const inUse = await t.call('DELETE', `/staff-roles/${r.id}`, { token: admin.token });
+    const inUse = await t.call('DELETE', `/staff-roles/${r.id}`, { token: owner.token });
     expect(inUse.status).toBe(409);
     expect(inUse.body.code).toBe('STAFF_ROLE_IN_USE');
     expect((await t.call('PATCH', `/users/${admin.id}`, { token: admin.token, body: { staffRoleId: r.id } })).status).toBe(403); // not your own
     const reseller = await t.reseller({ tenantId: tenant.id });
-    expect((await t.call('PATCH', `/users/${reseller.userId}`, { token: admin.token, body: { staffRoleId: r.id } })).status).toBe(400);
-    expect((await t.call('PATCH', `/users/${s.id}`, { token: admin.token, body: { staffRoleId: foreign.id } })).status).toBe(404);
-    expect((await t.call('PATCH', `/users/${s.id}`, { token: admin.token, body: { staffRoleId: null } })).body.staffRoleId).toBeNull();
+    expect((await t.call('PATCH', `/users/${reseller.userId}`, { token: owner.token, body: { staffRoleId: r.id } })).status).toBe(400);
+    expect((await t.call('PATCH', `/users/${s.id}`, { token: owner.token, body: { staffRoleId: foreign.id } })).status).toBe(404);
+    expect((await t.call('PATCH', `/users/${s.id}`, { token: owner.token, body: { staffRoleId: null } })).body.staffRoleId).toBeNull();
     expect((await t.call('GET', '/auth/me', { token: s.token })).body.permissions).toBeNull(); // no role: everything again
-    expect((await t.call('DELETE', `/staff-roles/${r.id}`, { token: admin.token })).status).toBe(204);
+    expect((await t.call('DELETE', `/staff-roles/${r.id}`, { token: owner.token })).status).toBe(204);
     expect((await t.call('GET', '/staff-roles', { token: otherAdmin.token })).body.map((x: any) => x.name)).toEqual(['Theirs']); // each provider sees its own
   });
 });

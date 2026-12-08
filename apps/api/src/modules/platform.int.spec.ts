@@ -36,4 +36,14 @@ describe.skipIf(!TEST_DB_URL)('platform overview', () => {
     expect(res.body.totals.providers).toBe(res.body.providers.length);
     expect(res.body.providers.find((p: { slug: string }) => p.slug === 'owner-isp')).toMatchObject({ status: 'ACTIVE', owing: '0.00', subscribers: { used: 0 }, devices: { total: 0 } });
   });
+
+  it('keeps the owner-only settings out of a provider administrator\'s hands, while reads stay open', async () => {
+    const body = { email: 'nope@example.com', password: 'a-long-password-1', name: 'x', permissions: [], phone: '0912345678', toAccount: '1000200030004000' };
+    for (const [method, path] of [['PUT', '/payments/settings'], ['POST', '/subscriber-groups'], ['PATCH', '/subscriber-groups/00000000-0000-4000-8000-000000000000'], ['DELETE', '/subscriber-groups/00000000-0000-4000-8000-000000000000'], ['PATCH', '/settings/customer-app'], ['PATCH', '/settings/reminders'], ['POST', '/settings/reminders/test'], ['POST', '/users'], ['PATCH', '/users/00000000-0000-4000-8000-000000000000'], ['POST', '/staff-roles'], ['PATCH', '/staff-roles/00000000-0000-4000-8000-000000000000'], ['DELETE', '/staff-roles/00000000-0000-4000-8000-000000000000']] as const) {
+      const res = await t.call(method, path, { token: admin.token, body });
+      expect(res.status, `${method} ${path}`).toBe(403);
+    }
+    expect((await t.call('GET', '/subscriber-groups', { token: admin.token })).status).toBe(200);
+    expect((await t.call('GET', '/settings/subscribers', { token: admin.token })).status).toBe(200);
+  });
 });

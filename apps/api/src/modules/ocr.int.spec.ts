@@ -33,6 +33,7 @@ describe.skipIf(!TEST_DB_URL)('reading receipts and statements', () => {
   let t: TestApp;
   let tenant: { id: string; slug: string };
   let admin: { token: string };
+  let owner: { token: string };
   let plan: any;
   /** What the stand-in reader returns next. */
   let lines: OcrLine[] = [];
@@ -49,8 +50,9 @@ describe.skipIf(!TEST_DB_URL)('reading receipts and statements', () => {
     t = await startTestApp('radius_api_ocr_test', { ocr: engine });
     tenant = await t.tenant('reader');
     admin = await t.user({ role: 'TENANT_ADMIN', tenantId: tenant.id });
+    owner = await t.user({ role: 'SUPER_ADMIN' });
     plan = await t.plan(admin.token, { code: 'BIG', price: '95000' });
-    await t.call('PUT', '/payments/settings', { token: admin.token, body: { toAccount: ACCOUNT, accountTitle: 'Reader ISP', autoSettleExactMatches: true } });
+    await t.call('PUT', '/payments/settings', { token: owner.token, body: { tenantId: tenant.id, toAccount: ACCOUNT, accountTitle: 'Reader ISP', autoSettleExactMatches: true } });
   }, 180_000);
   afterAll(() => t?.close());
 
@@ -127,14 +129,14 @@ describe.skipIf(!TEST_DB_URL)('reading receipts and statements', () => {
     });
 
     it('does not settle by itself when the provider has not switched automatic settling on', async () => {
-      await t.call('PUT', '/payments/settings', { token: admin.token, body: { autoSettleExactMatches: false } });
+      await t.call('PUT', '/payments/settings', { token: owner.token, body: { tenantId: tenant.id, autoSettleExactMatches: false } });
       const ref = await start();
       const id = trx();
       lines = receiptLines({ trx: id, amount: '95000.00' });
       await upload(ref.id, id);
       expect((await credit(id)).body.settled).toBe(0);
       expect((await status(ref.id)).status).toBe('AWAITING_REVIEW');
-      await t.call('PUT', '/payments/settings', { token: admin.token, body: { autoSettleExactMatches: true } });
+      await t.call('PUT', '/payments/settings', { token: owner.token, body: { tenantId: tenant.id, autoSettleExactMatches: true } });
     });
   });
 

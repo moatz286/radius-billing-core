@@ -11,6 +11,7 @@ describe.skipIf(!TEST_DB_URL)('customer reminders', () => {
   let t: TestApp;
   let tenant: { id: string };
   let admin: { id: string; token: string };
+  let owner: { token: string };
   let plan: any;
   let gateway: Server;
   let gatewayUrl: string;
@@ -23,6 +24,7 @@ describe.skipIf(!TEST_DB_URL)('customer reminders', () => {
     t = await startTestApp('radius_api_reminders_test');
     tenant = await t.tenant('reminders');
     admin = await t.user({ role: 'TENANT_ADMIN', tenantId: tenant.id });
+    owner = await t.user({ role: 'SUPER_ADMIN' });
     plan = await t.plan(admin.token, { code: 'RM1', name: 'Home 10', price: '1000', validitySeconds: 30 * 86_400 });
     gateway = createServer((req, res) => {
       let data = '';
@@ -43,7 +45,7 @@ describe.skipIf(!TEST_DB_URL)('customer reminders', () => {
 
   const sub = (o: Record<string, unknown>) =>
     t.db.subscriber.create({ data: { tenantId: tenant.id, planId: plan.id, username: `rm${++n}${Date.now() % 100000}`, fullName: `Customer ${n}`, status: 'ACTIVE', phone: '0912345678', ...o } as never });
-  const patch = (body: Record<string, unknown>, token = admin.token) => t.call('PATCH', '/settings/reminders', { token, body });
+  const patch = (body: Record<string, unknown>, token = owner.token) => t.call('PATCH', '/settings/reminders', { token, body: { tenantId: tenant.id, ...body } });
   const logs = (q = '') => t.call('GET', `/messages${q}`, { token: admin.token });
   const bodiesTo = (id: string) => t.db.messageLog.findMany({ where: { tenantId: tenant.id, subscriberId: id } });
 
@@ -71,11 +73,11 @@ describe.skipIf(!TEST_DB_URL)('customer reminders', () => {
   });
 
   it('sends a test message through the gateway and logs it', async () => {
-    const res = await t.call('POST', '/settings/reminders/test', { token: admin.token, body: { phone: '0912345678', text: 'hello from test' } });
+    const res = await t.call('POST', '/settings/reminders/test', { token: owner.token, body: { tenantId: tenant.id, phone: '0912345678', text: 'hello from test' } });
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ kind: 'TEST', status: 'SENT', phone: '+249912345678', body: 'hello from test' });
     expect(received.at(-1)).toMatchObject({ auth: 'Bearer sekret-token', body: { to: '+249912345678', text: 'hello from test', kind: 'TEST' } });
-    const bad = await t.call('POST', '/settings/reminders/test', { token: admin.token, body: { phone: '12' } });
+    const bad = await t.call('POST', '/settings/reminders/test', { token: owner.token, body: { tenantId: tenant.id, phone: '12' } });
     expect(bad.status).toBe(400);
   });
 

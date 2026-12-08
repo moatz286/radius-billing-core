@@ -74,7 +74,7 @@ describe.skipIf(!TEST_DB_URL)('tenants, users, devices, sessions and reports', (
     });
 
     it('a suspended provider’s portal stops accepting new purchases', async () => {
-      await t.call('PUT', '/payments/settings', { token: adminA.token, body: { toAccount: '1000200030004000' } });
+      await t.call('PUT', '/payments/settings', { token: superAdmin.token, body: { tenantId: tenantA.id, toAccount: '1000200030004000' } });
       const plan = await t.plan(adminA.token, { code: 'SUSP' });
       const open = await t.call('POST', '/portal/alpha/purchases', { body: { planId: plan.id } });
       expect(open.status).toBe(201);
@@ -85,41 +85,41 @@ describe.skipIf(!TEST_DB_URL)('tenants, users, devices, sessions and reports', (
   });
 
   describe('users', () => {
-    it('an admin adds staff to their own tenant only', async () => {
-      const res = await t.call('POST', '/users', { token: adminA.token, body: { email: 'Staff@Alpha.test', password: 'a-long-enough-password' } });
+    it('the platform owner adds staff to a provider; a provider\'s own admin may not', async () => {
+      const res = await t.call('POST', '/users', { token: superAdmin.token, body: { tenantId: tenantA.id, email: 'Staff@Alpha.test', password: 'a-long-enough-password' } });
       expect(res.status).toBe(201);
       expect(res.body).toMatchObject({ email: 'staff@alpha.test', role: 'TENANT_ADMIN', tenantId: tenantA.id });
       expect(JSON.stringify(res.body)).not.toMatch(/passwordHash|scrypt/i);
       expect((await t.call('POST', '/auth/login', { body: { email: 'staff@alpha.test', password: 'a-long-enough-password' } })).status).toBe(200);
-      expect((await t.call('POST', '/users', { token: adminA.token, body: { email: 'staff@alpha.test', password: 'a-long-enough-password' } })).status).toBe(409);
-      expect((await t.call('POST', '/users', { token: adminA.token, body: { tenantId: tenantB.id, email: 'x@alpha.test', password: 'a-long-enough-password' } })).status).toBe(403);
+      expect((await t.call('POST', '/users', { token: superAdmin.token, body: { tenantId: tenantA.id, email: 'staff@alpha.test', password: 'a-long-enough-password' } })).status).toBe(409);
+      expect((await t.call('POST', '/users', { token: adminA.token, body: { email: 'x@alpha.test', password: 'a-long-enough-password' } })).status).toBe(403);
       const list = await t.call('GET', '/users', { token: adminA.token });
       expect(list.body.every((u: any) => u.tenantId === tenantA.id)).toBe(true);
     });
 
-    it('deactivating stops the account at once, but never your own', async () => {
+    it('the platform owner deactivating an account stops it at once; a provider admin cannot', async () => {
       const staff = await t.user({ role: 'TENANT_ADMIN', tenantId: tenantA.id });
       expect((await t.call('GET', '/auth/me', { token: staff.token })).status).toBe(200);
-      expect((await t.call('PATCH', `/users/${staff.id}`, { token: adminA.token, body: { isActive: false } })).body.isActive).toBe(false);
+      expect((await t.call('PATCH', `/users/${staff.id}`, { token: superAdmin.token, body: { isActive: false } })).body.isActive).toBe(false);
       expect((await t.call('GET', '/auth/me', { token: staff.token })).status).toBe(401);
       expect((await t.call('PATCH', `/users/${adminA.id}`, { token: adminA.token, body: { isActive: false } })).status).toBe(403);
     });
 
-    it('one tenant cannot touch another’s users, nor anyone touch the platform’s own accounts', async () => {
+    it('a provider admin cannot change any user, whoever it belongs to', async () => {
       const other = await t.user({ role: 'TENANT_ADMIN', tenantId: tenantB.id });
-      expect((await t.call('PATCH', `/users/${other.id}`, { token: adminA.token, body: { isActive: false } })).status).toBe(404);
-      expect((await t.call('POST', `/users/${other.id}/password`, { token: adminA.token, body: { password: 'a-long-enough-password' } })).status).toBe(404);
+      expect((await t.call('PATCH', `/users/${other.id}`, { token: adminA.token, body: { isActive: false } })).status).toBe(403);
+      expect((await t.call('POST', `/users/${other.id}/password`, { token: adminA.token, body: { password: 'a-long-enough-password' } })).status).toBe(403);
       const platform = await t.user({ role: 'SUPER_ADMIN' });
-      expect((await t.call('PATCH', `/users/${platform.id}`, { token: adminA.token, body: { isActive: false } })).status).toBe(404);
+      expect((await t.call('PATCH', `/users/${platform.id}`, { token: adminA.token, body: { isActive: false } })).status).toBe(403);
     });
 
-    it('an admin can reset a reseller’s forgotten password', async () => {
+    it('the platform owner can reset a reseller’s forgotten password', async () => {
       const r = await t.reseller({ tenantId: tenantA.id });
-      expect((await t.call('POST', `/users/${r.userId}/password`, { token: adminA.token, body: { password: 'brand-new-password-1' } })).status).toBe(204);
+      expect((await t.call('POST', `/users/${r.userId}/password`, { token: superAdmin.token, body: { password: 'brand-new-password-1' } })).status).toBe(204);
       const email = (await t.db.user.findUniqueOrThrow({ where: { id: r.userId } })).email;
       expect((await t.call('POST', '/auth/login', { body: { email, password: 'brand-new-password-1' } })).status).toBe(200);
       expect((await t.call('POST', '/auth/login', { body: { email, password: TEST_PASSWORD } })).status).toBe(401);
-      expect((await t.call('POST', `/users/${r.userId}/password`, { token: adminA.token, body: { password: 'short' } })).status).toBe(400);
+      expect((await t.call('POST', `/users/${r.userId}/password`, { token: superAdmin.token, body: { password: 'short' } })).status).toBe(400);
       expect((await t.call('POST', `/users/${r.userId}/password`, { token: r.token, body: { password: 'brand-new-password-2' } })).status).toBe(403);
     });
 

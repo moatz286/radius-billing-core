@@ -6,6 +6,7 @@ describe.skipIf(!TEST_DB_URL)('subscriber groups', () => {
   let tenant: { id: string };
   let other: { id: string };
   let admin: { id: string; token: string };
+  let owner: { token: string };
   let otherAdmin: { id: string; token: string };
   let plan: any;
   let n = 0;
@@ -16,23 +17,24 @@ describe.skipIf(!TEST_DB_URL)('subscriber groups', () => {
     tenant = await t.tenant('subgroups');
     other = await t.tenant('subgroups-other');
     admin = await t.user({ role: 'TENANT_ADMIN', tenantId: tenant.id });
+    owner = await t.user({ role: 'SUPER_ADMIN' });
     otherAdmin = await t.user({ role: 'TENANT_ADMIN', tenantId: other.id });
     plan = await t.plan(admin.token, { code: 'GRP', price: '100' });
   }, 180_000);
   afterAll(() => t?.close());
 
-  const group = async (name: string, token = admin.token) => (await t.call('POST', '/subscriber-groups', { token, body: { name } })).body;
+  const group = async (name: string, tenantId = tenant.id) => (await t.call('POST', '/subscriber-groups', { token: owner.token, body: { tenantId, name } })).body;
   const make = async (token: string, o: Record<string, unknown> = {}) =>
     (await t.call('POST', '/subscribers', { token, headers: { 'idempotency-key': key() }, body: { username: `g${++n}${Date.now() % 100000}`, fullName: 'G', planId: plan.id, ...o } })).body.subscriber;
 
   it('creates, lists with head counts, renames and rejects a duplicate name', async () => {
     const g = await group('North tower');
     expect(g).toMatchObject({ name: 'North tower', subscribers: 0 });
-    expect((await t.call('POST', '/subscriber-groups', { token: admin.token, body: { name: 'North tower' } })).status).toBe(409);
+    expect((await t.call('POST', '/subscriber-groups', { token: owner.token, body: { tenantId: tenant.id, name: 'North tower' } })).status).toBe(409);
     await make(admin.token, { groupId: g.id });
     const list = (await t.call('GET', '/subscriber-groups', { token: admin.token })).body;
     expect(list.find((x: any) => x.id === g.id)).toMatchObject({ subscribers: 1 });
-    const renamed = await t.call('PATCH', `/subscriber-groups/${g.id}`, { token: admin.token, body: { name: 'North', notes: 'roof 4' } });
+    const renamed = await t.call('PATCH', `/subscriber-groups/${g.id}`, { token: owner.token, body: { name: 'North', notes: 'roof 4' } });
     expect(renamed.body).toMatchObject({ name: 'North', notes: 'roof 4', subscribers: 1 });
   });
 
@@ -59,8 +61,8 @@ describe.skipIf(!TEST_DB_URL)('subscriber groups', () => {
   it('keeps tenants apart: another provider\'s group is not found, not listed, not editable', async () => {
     const mine = await group('Private');
     expect((await t.call('GET', '/subscriber-groups', { token: otherAdmin.token })).body.map((g: any) => g.id)).not.toContain(mine.id);
-    expect((await t.call('PATCH', `/subscriber-groups/${mine.id}`, { token: otherAdmin.token, body: { name: 'x' } })).status).toBe(404);
-    expect((await t.call('DELETE', `/subscriber-groups/${mine.id}`, { token: otherAdmin.token })).status).toBe(404);
+    expect((await t.call('PATCH', `/subscriber-groups/${mine.id}`, { token: otherAdmin.token, body: { name: 'x' } })).status).toBe(403);
+    expect((await t.call('DELETE', `/subscriber-groups/${mine.id}`, { token: otherAdmin.token })).status).toBe(403);
     const res = await t.call('POST', '/subscribers', { token: otherAdmin.token, headers: { 'idempotency-key': key() }, body: { username: `x${++n}${Date.now() % 100000}`, fullName: 'X', planId: (await t.plan(otherAdmin.token)).id, groupId: mine.id } });
     expect(res.status).toBe(404);
   });
@@ -80,7 +82,7 @@ describe.skipIf(!TEST_DB_URL)('subscriber groups', () => {
   it('deleting a group releases its subscribers', async () => {
     const g = await group('Doomed');
     const s = await make(admin.token, { groupId: g.id });
-    const res = await t.call('DELETE', `/subscriber-groups/${g.id}`, { token: admin.token });
+    const res = await t.call('DELETE', `/subscriber-groups/${g.id}`, { token: owner.token });
     expect(res.body).toEqual({ deleted: true, released: 1 });
     expect((await t.call('GET', `/subscribers/${s.id}`, { token: admin.token })).body).toMatchObject({ groupId: null, groupName: null });
   });

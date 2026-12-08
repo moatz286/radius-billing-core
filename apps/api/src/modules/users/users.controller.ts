@@ -4,6 +4,7 @@ import { Can } from '@nestjs/authorization';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
 import { AccessPolicy } from '../../common/access.policy.js';
+import { Owner } from '../../common/owner.decorator.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import {
   changePasswordSchema,
@@ -25,7 +26,7 @@ const idSchema = z.uuid();
 export class UsersController {
   constructor(private readonly users: UsersService) {}
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Owner()
   @Post('users')
   create(@CurrentUser() user: AuthUser, @Body({ schema: createUserSchema }) body: CreateUser) {
     return this.users.create(user, body);
@@ -37,13 +38,13 @@ export class UsersController {
     return this.users.list(user, query);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Owner()
   @Patch('users/:id')
   update(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Body({ schema: updateUserSchema }) body: UpdateUser) {
     return this.users.update(user, id, body);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Owner()
   @Post('users/:id/password')
   @HttpCode(204)
   async resetPassword(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Body({ schema: resetPasswordSchema }) body: ResetPassword) {

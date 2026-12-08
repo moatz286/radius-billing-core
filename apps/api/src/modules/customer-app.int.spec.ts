@@ -5,12 +5,13 @@ describe.skipIf(!TEST_DB_URL)('customer app', () => {
   let t: TestApp;
   let tenant: { id: string };
   let admin: { id: string; token: string };
+  let owner: { token: string };
   let otherAdmin: { token: string };
   let plan: any;
   let n = 0;
   const key = () => `app-key-${++n}-${Date.now()}`;
   const PW = 'secret-pass1';
-  const settings = (body: Record<string, unknown>) => t.call('PATCH', '/settings/customer-app', { token: admin.token, body });
+  const settings = (body: Record<string, unknown>) => t.call('PATCH', '/settings/customer-app', { token: owner.token, body: { tenantId: tenant.id, ...body } });
   const make = async (token = admin.token, o: Record<string, unknown> = {}) =>
     (await t.call('POST', '/subscribers', { token, headers: { 'idempotency-key': key() }, body: { username: `cu${++n}${Date.now() % 100000}`, fullName: 'Cust', planId: plan.id, password: PW, notes: 'INTERNAL NOTE', ...o } })).body.subscriber;
   const topup = (token: string, id: string, amount: string) => t.call('POST', `/subscribers/${id}/balance`, { token, headers: { 'idempotency-key': key() }, body: { amount } });
@@ -22,6 +23,7 @@ describe.skipIf(!TEST_DB_URL)('customer app', () => {
     tenant = await t.tenant('customerapp');
     const other = await t.tenant('customerapp-other');
     admin = await t.user({ role: 'TENANT_ADMIN', tenantId: tenant.id });
+    owner = await t.user({ role: 'SUPER_ADMIN' });
     otherAdmin = await t.user({ role: 'TENANT_ADMIN', tenantId: other.id });
     plan = await t.plan(admin.token, { code: 'APP', name: 'Home 10', price: '1000', validitySeconds: 30 * 86_400, dataMiB: 10_240 });
   }, 180_000);

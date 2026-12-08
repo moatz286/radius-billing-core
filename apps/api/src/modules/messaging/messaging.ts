@@ -7,6 +7,7 @@ import { DatabaseService, type Prisma } from '@app/database';
 import { DEFAULT_TEMPLATES, TEMPLATE_KINDS, TEMPLATE_PLACEHOLDERS, normalisePhone, providerReady, readReminders, sendTestMessage, type ReminderSettings } from '@app/messaging';
 import { tenantScope } from '../../common/tenancy/tenant-scope.js';
 import { Staff } from '../../common/staff.decorator.js';
+import { Owner } from '../../common/owner.decorator.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 
@@ -197,13 +198,13 @@ export class MessagingController {
     return this.messaging.get(user, q.tenantId);
   }
 
-  @Staff('messaging.manage')
+  @Owner()
   @Patch('settings/reminders')
   patch(@CurrentUser() user: AuthUser, @Body({ schema: patchRemindersSchema }) body: PatchReminders) {
     return this.messaging.patch(user, body);
   }
 
-  @Staff('messaging.manage')
+  @Owner()
   @Post('settings/reminders/test')
   @HttpCode(200)
   test(@CurrentUser() user: AuthUser, @Body({ schema: testSchema }) body: z.infer<typeof testSchema>) {

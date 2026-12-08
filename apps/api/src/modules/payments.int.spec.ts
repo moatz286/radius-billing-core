@@ -25,6 +25,7 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
   let tenant: { id: string; slug: string };
   let other: { id: string; slug: string };
   let admin: { token: string };
+  let owner: { token: string };
   let otherAdmin: { token: string };
   let plan: any;
 
@@ -33,9 +34,10 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
     tenant = await t.tenant('shop');
     other = await t.tenant('rival');
     admin = await t.user({ role: 'TENANT_ADMIN', tenantId: tenant.id });
+    owner = await t.user({ role: 'SUPER_ADMIN' });
     otherAdmin = await t.user({ role: 'TENANT_ADMIN', tenantId: other.id });
     plan = await t.plan(admin.token, { code: 'WEEK', price: '1500', validitySeconds: 7 * 86_400 });
-    await t.call('PUT', '/payments/settings', { token: admin.token, body: { toAccount: ACCOUNT, accountTitle: 'Shop Internet', referenceTtlMinutes: 60 } });
+    await t.call('PUT', '/payments/settings', { token: owner.token, body: { tenantId: tenant.id, toAccount: ACCOUNT, accountTitle: 'Shop Internet', referenceTtlMinutes: 60 } });
   }, 180_000);
   afterAll(() => t?.close());
 
@@ -46,15 +48,15 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
   describe('settings', () => {
     it('reads and updates, keeping what was not touched', async () => {
       expect((await t.call('GET', '/payments/settings', { token: admin.token })).body).toEqual({ toAccount: ACCOUNT, accountTitle: 'Shop Internet', autoSettleExactMatches: false, referenceTtlMinutes: 60 });
-      const res = await t.call('PUT', '/payments/settings', { token: admin.token, body: { autoSettleExactMatches: true } });
+      const res = await t.call('PUT', '/payments/settings', { token: owner.token, body: { tenantId: tenant.id, autoSettleExactMatches: true } });
       expect(res.body).toMatchObject({ toAccount: ACCOUNT, autoSettleExactMatches: true });
-      await t.call('PUT', '/payments/settings', { token: admin.token, body: { autoSettleExactMatches: false } });
+      await t.call('PUT', '/payments/settings', { token: owner.token, body: { tenantId: tenant.id, autoSettleExactMatches: false } });
     });
     it('validates, and is admin-only and per tenant', async () => {
-      expect((await t.call('PUT', '/payments/settings', { token: admin.token, body: { toAccount: 'abc' } })).status).toBe(400);
-      expect((await t.call('PUT', '/payments/settings', { token: admin.token, body: {} })).status).toBe(400);
+      expect((await t.call('PUT', '/payments/settings', { token: owner.token, body: { tenantId: tenant.id, toAccount: 'abc' } })).status).toBe(400);
+      expect((await t.call('PUT', '/payments/settings', { token: owner.token, body: { tenantId: tenant.id,} })).status).toBe(400);
       const r = await t.reseller({ tenantId: tenant.id });
-      expect((await t.call('PUT', '/payments/settings', { token: r.token, body: { autoSettleExactMatches: true } })).status).toBe(403);
+      expect((await t.call('PUT', '/payments/settings', { token: r.token, body: { tenantId: tenant.id, autoSettleExactMatches: true } })).status).toBe(403);
       expect((await t.call('GET', '/payments/settings', { token: otherAdmin.token })).body.toAccount).toBe('');
     });
   });

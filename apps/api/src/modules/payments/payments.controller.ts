@@ -23,6 +23,7 @@ import {
 } from './payments.schemas.js';
 import { PaymentsApiService } from './payments.service.js';
 import { Staff } from '../../common/staff.decorator.js';
+import { Owner } from '../../common/owner.decorator.js';
 
 const idSchema = z.uuid();
 const slugSchema = z.string().trim().min(1).max(60).toLowerCase();
@@ -122,7 +123,7 @@ export class PaymentsController {
     return this.payments.getSettings(user, tenantId);
   }
 
-  @Staff('payments.settings')
+  @Owner()
   @Put('payments/settings')
   updateSettings(@CurrentUser() user: AuthUser, @Body({ schema: paymentSettingsSchema }) body: PaymentSettings) {
     return this.payments.updateSettings(user, body);

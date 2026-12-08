@@ -6,6 +6,7 @@ import { tenantScope } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { Staff } from '../../common/staff.decorator.js';
+import { Owner } from '../../common/owner.decorator.js';
 
 /** What a provider lets its customers do in the customer app. `enabled` is the master switch. */
 export interface CustomerAppSettings {
@@ -71,7 +72,7 @@ export class CustomerAppSettingsController {
     return this.settings.get(user, q.tenantId);
   }
 
-  @Staff('subscribers.setup')
+  @Owner()
   @Patch()
   patch(@CurrentUser() user: AuthUser, @Body({ schema: patchCustomerAppSchema }) body: PatchCustomerApp) {
     return this.settings.patch(user, body);

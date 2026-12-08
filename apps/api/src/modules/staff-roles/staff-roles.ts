@@ -4,6 +4,7 @@ import { Can } from '@nestjs/authorization';
 import { z } from 'zod';
 import { DatabaseService, type StaffRole } from '@app/database';
 import { AccessPolicy } from '../../common/access.policy.js';
+import { Owner } from '../../common/owner.decorator.js';
 import { ErrorCode, conflict } from '../../common/api-error.js';
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { PERMISSIONS, PERMISSION_LIST } from '../../common/permissions.js';
@@ -112,19 +113,19 @@ export class StaffRolesController {
     return this.roles.list(user, query);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Owner()
   @Post()
   create(@CurrentUser() user: AuthUser, @Body({ schema: createRoleSchema }) body: CreateRole) {
     return this.roles.create(user, body);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Owner()
   @Patch(':id')
   update(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Body({ schema: updateRoleSchema }) body: UpdateRole) {
     return this.roles.update(user, id, body);
   }
 
-  @Can(AccessPolicy, 'tenantAdmin')
+  @Owner()
   @Delete(':id')
   @HttpCode(204)
   async remove(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string) {
