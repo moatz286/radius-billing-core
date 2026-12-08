@@ -795,3 +795,30 @@ model MessageLog {
   @@index([status, nextAttemptAt])
   @@index([tenantId, subscriberId])
 }
+
+enum SignupStatus {
+  NEW
+  CONTACTED
+  APPROVED
+  REJECTED
+}
+
+/// A company asking for a provider account on the platform, from the public sign-up page. A super admin follows it up and, when it is approved, creates the provider.
+model SignupRequest {
+  id           String       @id @default(uuid()) @db.Uuid
+  companyName  String
+  contactName  String
+  email        String
+  phone        String
+  tier         String?
+  desiredSlug  String?
+  message      String?
+  status       SignupStatus @default(NEW)
+  note         String?
+  handledBy    String?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  @@index([status, createdAt])
+  @@index([email, createdAt])
+}
