@@ -1,3 +1,4 @@
+import { Owner } from '../../common/owner.decorator.js';
 import { Body, Controller, Delete, Get, Param, Post, Put, Query, Req } from '@nestjs/common';
 import { CurrentUser, Public } from '@nestjs/authentication';
 import { Throttle } from '@nestjs/throttler';
@@ -6,7 +7,6 @@ import { z } from 'zod';
 import type { AuthUser } from '../auth/auth-user.js';
 import { listCallbacksSchema, providerIdSchema, setProviderSchema, type ListCallbacks, type SetProvider } from './webhooks.schemas.js';
 import { WebhooksService } from './webhooks.service.js';
-import { Staff } from '../../common/staff.decorator.js';
 
 const slugSchema = z.string().trim().min(1).max(60).toLowerCase();
 
@@ -28,26 +28,26 @@ export class WebhooksController {
     return this.webhooks.receive(provider, slug, headers, req.rawBody ?? Buffer.alloc(0));
   }
 
-  @Staff('payments.settings')
+  @Owner()
   @Get('payments/provider')
   get(@CurrentUser() user: AuthUser, @Query('tenantId') tenantId?: string) {
     return this.webhooks.getProvider(user, tenantId);
   }
 
   /** Turns a provider on or rotates its secret. The secret appears in this response only. */
-  @Staff('payments.settings')
+  @Owner()
   @Put('payments/provider')
   set(@CurrentUser() user: AuthUser, @Body({ schema: setProviderSchema }) body: SetProvider) {
     return this.webhooks.setProvider(user, body);
   }
 
-  @Staff('payments.settings')
+  @Owner()
   @Delete('payments/provider')
   remove(@CurrentUser() user: AuthUser, @Query('tenantId') tenantId?: string) {
     return this.webhooks.removeProvider(user, tenantId);
   }
 
-  @Staff('payments.settings')
+  @Owner()
   @Get('payments/callbacks')
   callbacks(@CurrentUser() user: AuthUser, @Query({ schema: listCallbacksSchema }) query: ListCallbacks) {
     return this.webhooks.listCallbacks(user, query);

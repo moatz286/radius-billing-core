@@ -23,8 +23,8 @@ describe.skipIf(!TEST_DB_URL)('payment webhooks', () => {
     rivalAdmin = await t.user({ role: 'TENANT_ADMIN', tenantId: rival.id });
     plan = await t.plan(admin.token, { code: 'WEEK', price: '1500', validitySeconds: 7 * 86_400 });
     await t.call('PUT', '/payments/settings', { token: owner.token, body: { tenantId: tenant.id, toAccount: '1000 2000 3000 0001', accountTitle: 'Shop', referenceTtlMinutes: 60 } });
-    secret = (await t.call('PUT', '/payments/provider', { token: admin.token, body: { provider: 'generic-hmac' } })).body.secret;
-    rivalSecret = (await t.call('PUT', '/payments/provider', { token: rivalAdmin.token, body: { provider: 'generic-hmac' } })).body.secret;
+    secret = (await t.call('PUT', '/payments/provider', { token: owner.token, body: { tenantId: tenant.id, provider: 'generic-hmac' } })).body.secret;
+    rivalSecret = (await t.call('PUT', '/payments/provider', { token: owner.token, body: { tenantId: rival.id, provider: 'generic-hmac' } })).body.secret;
   }, 180_000);
   afterAll(() => t?.close());
 
@@ -98,7 +98,7 @@ describe.skipIf(!TEST_DB_URL)('payment webhooks', () => {
     // Corrected, the same reference can still be paid.
     expect((await send(tenant.slug, event(ref.id))).body).toMatchObject({ status: 'PROCESSED' });
 
-    const list = await t.call('GET', '/payments/callbacks?status=REJECTED', { token: admin.token });
+    const list = await t.call('GET', `/payments/callbacks?tenantId=${tenant.id}&status=REJECTED`, { token: owner.token });
     expect(list.body.items.map((c: any) => c.error)).toEqual(expect.arrayContaining(['amount_mismatch', 'currency_mismatch', 'reference_not_found']));
     expect(list.body.items.every((c: any) => c.status === 'REJECTED')).toBe(true);
   });
@@ -139,7 +139,7 @@ describe.skipIf(!TEST_DB_URL)('payment webhooks', () => {
 
   describe('setup', () => {
     it('shows the provider and webhook path, never the secret', async () => {
-      const res = await t.call('GET', '/payments/provider', { token: admin.token });
+      const res = await t.call('GET', `/payments/provider?tenantId=${tenant.id}`, { token: owner.token });
       expect(res.body).toMatchObject({ provider: 'generic-hmac', configured: true, webhookPath: `/webhooks/payments/generic-hmac/${tenant.slug}` });
       expect(JSON.stringify(res.body)).not.toContain(secret);
       const stored = await t.db.tenant.findUniqueOrThrow({ where: { id: tenant.id } });
@@ -147,28 +147,32 @@ describe.skipIf(!TEST_DB_URL)('payment webhooks', () => {
     });
     it('rotating the secret makes the old one stop working', async () => {
       const old = secret;
-      secret = (await t.call('PUT', '/payments/provider', { token: admin.token, body: { provider: 'generic-hmac' } })).body.secret;
+      secret = (await t.call('PUT', '/payments/provider', { token: owner.token, body: { tenantId: tenant.id, provider: 'generic-hmac' } })).body.secret;
       expect(secret).not.toBe(old);
       const ref = await purchase();
       expect((await send(tenant.slug, event(ref.id), old)).status).toBe(401);
       expect((await send(tenant.slug, event(ref.id))).body.status).toBe('PROCESSED');
     });
-    it('is admin-only, validated, and does not leak into payment settings', async () => {
+    it('is the platform owner\'s only, validated, and does not leak into payment settings', async () => {
       const r = await t.reseller({ tenantId: tenant.id });
       expect((await t.call('PUT', '/payments/provider', { token: r.token, body: { provider: 'generic-hmac' } })).status).toBe(403);
       expect((await t.call('GET', '/payments/callbacks', { token: r.token })).status).toBe(403);
-      expect((await t.call('PUT', '/payments/provider', { token: admin.token, body: { provider: 'madeup' } })).status).toBe(400);
+      expect((await t.call('PUT', '/payments/provider', { token: owner.token, body: { tenantId: tenant.id, provider: 'madeup' } })).status).toBe(400);
       expect(JSON.stringify((await t.call('GET', '/payments/settings', { token: admin.token })).body)).not.toMatch(/secret|onlineProvider/i);
-      expect((await t.call('GET', '/payments/callbacks', { token: rivalAdmin.token })).body.items.every((c: any) => c.id)).toBe(true);
+      // the provider's own administrator cannot reach any of it
+      expect((await t.call('PUT', '/payments/provider', { token: admin.token, body: { provider: 'generic-hmac' } })).status).toBe(403);
+      expect((await t.call('GET', '/payments/provider', { token: admin.token })).status).toBe(403);
+      expect((await t.call('GET', '/payments/callbacks', { token: admin.token })).status).toBe(403);
+      expect((await t.call('DELETE', '/payments/provider', { token: admin.token })).status).toBe(403);
     });
     it("lists only the tenant's own callbacks", async () => {
-      const mine = (await t.call('GET', '/payments/callbacks?limit=200', { token: admin.token })).body.items;
-      const theirs = (await t.call('GET', '/payments/callbacks?limit=200', { token: rivalAdmin.token })).body.items;
+      const mine = (await t.call('GET', `/payments/callbacks?tenantId=${tenant.id}&limit=200`, { token: owner.token })).body.items;
+      const theirs = (await t.call('GET', `/payments/callbacks?tenantId=${rival.id}&limit=200`, { token: owner.token })).body.items;
       const ids = new Set(mine.map((c: any) => c.id));
       expect(theirs.some((c: any) => ids.has(c.id))).toBe(false);
     });
     it('turning the provider off makes its URL 404', async () => {
-      const res = await t.call('DELETE', '/payments/provider', { token: rivalAdmin.token });
+      const res = await t.call('DELETE', `/payments/provider?tenantId=${rival.id}`, { token: owner.token });
       expect(res.body).toMatchObject({ configured: false });
       expect((await send(rival.slug, event('0f8fad5b-d9cb-469f-a165-70867728950e'), rivalSecret)).status).toBe(404);
     });
