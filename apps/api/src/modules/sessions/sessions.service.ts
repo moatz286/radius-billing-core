@@ -4,7 +4,7 @@ import { DatabaseService, Prisma } from '@app/database';
 import { enqueueDisconnectForSession } from '@app/radius';
 import { ErrorCode, conflict } from '../../common/api-error.js';
 import { pageSchema } from '../../common/pagination.js';
-import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { resellerScope, tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { z } from 'zod';
 
@@ -43,7 +43,8 @@ export class SessionsService {
    */
   async list(user: AuthUser, q: ListSessions) {
     const conditions: Prisma.Sql[] = [q.state === 'open' ? Prisma.sql`a.acctstoptime IS NULL` : Prisma.sql`a.acctstoptime IS NOT NULL`];
-    if (!(user.role === 'SUPER_ADMIN' && !q.tenantId)) conditions.push(Prisma.sql`n."tenantId" = ${tenantScope(user, q.tenantId)}::uuid`);
+    if (user.role === 'SUPER_ADMIN' && !q.tenantId) conditions.push(Prisma.sql`n."tenantId" = ANY(${user.tenantIds ?? []}::uuid[])`);
+    else conditions.push(Prisma.sql`n."tenantId" = ${tenantScope(user, q.tenantId)}::uuid`);
     const reseller = resellerScope(user);
     if (reseller) conditions.push(Prisma.sql`COALESCE(v."resellerId", s."resellerId") = ${reseller}::uuid`);
     if (q.username) conditions.push(Prisma.sql`a.username IN (${q.username}, ${q.username.toUpperCase()}, ${q.username.toLowerCase()})`);
@@ -86,11 +87,11 @@ export class SessionsService {
    * so this answers at once; the command's status says whether the device did it.
    */
   async disconnect(user: AuthUser, radacctId: string) {
-    const tenantId = user.role === 'SUPER_ADMIN' ? null : tenantScope(user);
+    const tenantIds = user.role === 'SUPER_ADMIN' ? (user.tenantIds ?? []) : [tenantScope(user)];
     const [visible] = await this.db.$queryRaw<{ n: number }[]>`
       SELECT count(*)::int AS n FROM radacct a JOIN nas n ON n.nasname = host(a.nasipaddress)
       WHERE a.radacctid = ${radacctId}::bigint AND a.acctstoptime IS NULL
-        AND (${tenantId}::uuid IS NULL OR n."tenantId" = ${tenantId}::uuid)`;
+        AND n."tenantId" = ANY(${tenantIds}::uuid[])`;
     if (visible.n === 0) throw new NotFoundException('No such session online');
     const id = await this.db.$transaction((tx) => enqueueDisconnectForSession(tx, { radacctId, reason: 'admin', requestedBy: user.id }));
     if (!id) throw conflict(ErrorCode.SESSION_ALREADY_QUEUED, 'A disconnect for this session is already queued, or its device is not registered');
@@ -99,7 +100,7 @@ export class SessionsService {
 
   async commands(user: AuthUser, q: ListCommands) {
     const where: Prisma.SessionCommandWhereInput = {};
-    if (!(user.role === 'SUPER_ADMIN' && !q.tenantId)) where.tenantId = tenantScope(user, q.tenantId);
+    Object.assign(where, tenantWhere(user, q.tenantId));
     if (q.status) where.status = q.status;
     const rows = await this.db.sessionCommand.findMany({ where, orderBy: { createdAt: 'desc' }, take: q.limit });
     return rows.map((c) => ({

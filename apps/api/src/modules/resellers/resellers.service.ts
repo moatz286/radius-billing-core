@@ -3,7 +3,7 @@ import { ConflictException, ForbiddenException, Injectable, NotFoundException } 
 import { DatabaseService, type Prisma, type Reseller } from '@app/database';
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { fmt } from '../../common/money.js';
-import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { resellerScope, tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { CredentialsService } from '../auth/credentials.service.js';
@@ -98,7 +98,7 @@ export class ResellersService {
   /** The reseller, 404 when it is outside the caller's tenant or (for a reseller) outside their subtree. */
   async find(user: AuthUser, id: string): Promise<Reseller> {
     const where: Prisma.ResellerWhereInput = { id };
-    if (user.role !== 'SUPER_ADMIN') where.tenantId = user.tenantId ?? '';
+    Object.assign(where, tenantWhere(user));
     const r = await this.db.reseller.findFirst({ where });
     if (!r) throw new NotFoundException('Reseller not found');
     const own = resellerScope(user);

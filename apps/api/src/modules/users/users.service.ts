@@ -84,7 +84,8 @@ export class UsersService {
   }
 
   private async findInTenant(user: AuthUser, id: string): Promise<User> {
-    const where = user.role === 'SUPER_ADMIN' ? { id } : { id, tenantId: user.tenantId ?? '' };
+    // A super admin reaches the users of the providers they may act on, and the platform's own accounts (no provider).
+    const where = user.role === 'SUPER_ADMIN' ? { id, OR: [{ tenantId: { in: user.tenantIds ?? [] } }, { tenantId: null }] } : { id, tenantId: user.tenantId ?? '' };
     const u = await this.db.user.findFirst({ where });
     if (!u) throw new NotFoundException('User not found');
     // A tenant admin never touches the platform's own accounts.

@@ -12,6 +12,8 @@ export interface AuthUser {
   locale: string;
   /** For an administrator: null means everything; a list means a staff role, and only what it names. Always null for the rest. */
   permissions: string[] | null;
+  /** For a super admin: the providers they may act on (the ones they created and those that signed up alone). Not set for the rest. */
+  tenantIds?: string[];
 }
 
 declare module '@nestjs/authentication' {

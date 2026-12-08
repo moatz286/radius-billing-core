@@ -3,7 +3,7 @@ import { CurrentUser } from '@nestjs/authentication';
 import { z } from 'zod';
 import { DatabaseService, type NasGroup } from '@app/database';
 import { isUniqueViolation } from '../../common/db-errors.js';
-import { tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { Staff } from '../../common/staff.decorator.js';
@@ -52,7 +52,7 @@ export class NasGroupsService {
   }
 
   private async find(user: AuthUser, id: string) {
-    const g = await this.db.nasGroup.findFirst({ where: { id, ...(user.role === 'SUPER_ADMIN' ? {} : { tenantId: user.tenantId ?? '' }) } });
+    const g = await this.db.nasGroup.findFirst({ where: { id, ...tenantWhere(user) } });
     if (!g) throw new NotFoundException('Group not found');
     return g;
   }

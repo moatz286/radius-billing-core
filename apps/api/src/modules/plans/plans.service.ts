@@ -3,7 +3,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { DatabaseService, type Plan } from '@app/database';
 import { effectiveRate, enqueueLimitChange, enqueueLimitChangeForUsers, fupGroupName, fupRate, planSpecOf, readWindows, syncPlanGroup } from '@app/radius';
 import { isUniqueViolation } from '../../common/db-errors.js';
-import { tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import type { Burst, CreatePlan, FairUse, ListPlans, UpdatePlan } from './plans.schemas.js';
@@ -134,7 +134,7 @@ export class PlansService {
     const plan = await this.db.plan.findFirst({
       where: {
         id,
-        ...(user.role === 'SUPER_ADMIN' ? {} : { tenantId: user.tenantId ?? '' }),
+        ...tenantWhere(user),
         ...(user.role === 'RESELLER' ? { isActive: true } : {}),
       },
     });

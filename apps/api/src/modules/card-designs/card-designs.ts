@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { DatabaseService, Prisma, type CardDesign } from '@app/database';
 import { AccessPolicy } from '../../common/access.policy.js';
 import { isUniqueViolation } from '../../common/db-errors.js';
-import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { resellerScope, tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { designConfigSchema, LAYOUTS, renderCards, type DesignConfig, type Layout } from './card-render.js';
@@ -37,7 +37,7 @@ export class CardDesignsService {
   ) {}
 
   private scope(user: AuthUser): Prisma.CardDesignWhereInput {
-    return user.role === 'SUPER_ADMIN' ? {} : { tenantId: tenantScope(user) };
+    return tenantWhere(user);
   }
 
   private async find(user: AuthUser, id: string) {
@@ -108,7 +108,7 @@ export class CardDesignsService {
    */
   async printBatch(user: AuthUser, batchId: string, q: PrintQuery): Promise<string> {
     const own = resellerScope(user);
-    const batch = await this.db.voucherBatch.findFirst({ where: { id: batchId, ...(user.role === 'SUPER_ADMIN' ? {} : { tenantId: tenantScope(user) }), ...(own ? { resellerId: own } : {}) } });
+    const batch = await this.db.voucherBatch.findFirst({ where: { id: batchId, ...tenantWhere(user), ...(own ? { resellerId: own } : {}) } });
     if (!batch) throw new NotFoundException('Batch not found');
     const design = q.designId ? await this.db.cardDesign.findFirst({ where: { id: q.designId, tenantId: batch.tenantId } }) : await this.db.cardDesign.findFirst({ where: { tenantId: batch.tenantId, isDefault: true } });
     if (q.designId && !design) throw new NotFoundException('Design not found');

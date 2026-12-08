@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { DatabaseService, type Prisma, type Voucher } from '@app/database';
 import { blockVouchers, createVoucherBatch, enqueueDisconnects, unblockVouchers } from '@app/radius';
 import { pageOf } from '../../common/pagination.js';
-import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { resellerScope, tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { PlansService } from '../plans/plans.service.js';
@@ -216,11 +216,7 @@ export class VouchersService {
   /** Every voucher query starts here: a tenant's, and a reseller's own. */
   private visibleTo(user: AuthUser, requestedTenant?: string): Prisma.VoucherWhereInput {
     const where: Prisma.VoucherWhereInput = {};
-    if (user.role === 'SUPER_ADMIN') {
-      if (requestedTenant) where.tenantId = requestedTenant;
-    } else {
-      where.tenantId = tenantScope(user, requestedTenant);
-    }
+    Object.assign(where, tenantWhere(user, requestedTenant));
     const reseller = resellerScope(user);
     if (reseller) where.resellerId = reseller;
     return where;

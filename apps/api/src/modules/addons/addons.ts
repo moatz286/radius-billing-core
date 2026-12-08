@@ -6,7 +6,7 @@ import { DatabaseService, type AddOn } from '@app/database';
 import { AccessPolicy } from '../../common/access.policy.js';
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { moneySchema } from '../../common/money.js';
-import { tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { Staff } from '../../common/staff.decorator.js';
@@ -63,7 +63,7 @@ export class AddOnsService {
   }
 
   async update(user: AuthUser, id: string, changes: UpdateAddOn) {
-    const existing = await this.db.addOn.findFirst({ where: { id, ...(user.role === 'SUPER_ADMIN' ? {} : { tenantId: user.tenantId ?? '' }) } });
+    const existing = await this.db.addOn.findFirst({ where: { id, ...tenantWhere(user) } });
     if (!existing) throw new NotFoundException('Add-on not found');
     const next = { extraMiB: changes.extraMiB !== undefined ? changes.extraMiB : existing.extraMiB, extraSeconds: changes.extraSeconds !== undefined ? changes.extraSeconds : existing.extraSeconds };
     if (next.extraMiB === null && next.extraSeconds === null) throw new ConflictException('An add-on must give data or time');

@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { DatabaseModule, DatabaseService, type ProviderBilling, type ProviderInvoice } from '@app/database';
 import { firstInvoice, liftSuspensionIfSettled } from '@app/radius';
 import { AccessPolicy } from '../../common/access.policy.js';
-import { tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { PLATFORM_TIERS, tierLimits } from '../signup-requests/platform-tiers.js';
@@ -56,10 +56,10 @@ export class ProviderBillingService {
     return { billing: billing ? presentBilling(billing) : null, status: tenant?.status ?? null, owing: owing.toFixed(2), nextDueAt: next?.toISOString() ?? null, invoices: invoices.map(presentInvoice) };
   }
 
-  /** Every provider's invoices, newest first, for the platform operator. */
-  async list(q: z.infer<typeof invoicesQuery>) {
+  /** The invoices of the providers the platform operator may act on, newest first. */
+  async list(user: AuthUser, q: z.infer<typeof invoicesQuery>) {
     const rows = await this.db.providerInvoice.findMany({
-      where: { ...(q.status ? { status: q.status } : {}), ...(q.tenantId ? { tenantId: q.tenantId } : {}) },
+      where: { ...(q.status ? { status: q.status } : {}), ...tenantWhere(user, q.tenantId) },
       orderBy: [{ status: 'asc' }, { dueAt: 'asc' }],
       take: 300,
     });
@@ -71,7 +71,7 @@ export class ProviderBillingService {
   /** Records a payment received outside the platform (bank transfer, cash). Lifts a suspension it was the cause of. */
   async pay(user: AuthUser, id: string, input: z.infer<typeof payInvoiceSchema>) {
     const inv = await this.db.providerInvoice.findUnique({ where: { id } });
-    if (!inv) throw new NotFoundException('Invoice not found');
+    if (!inv || !user.tenantIds?.includes(inv.tenantId)) throw new NotFoundException('Invoice not found');
     if (inv.status !== 'OPEN') throw new ConflictException(`This invoice is already ${inv.status.toLowerCase()}`);
     const lifted = await this.db.$transaction(async (tx) => {
       const r = await tx.providerInvoice.updateMany({ where: { id, status: 'OPEN' }, data: { status: 'PAID', paidAt: new Date(), method: input.method, reference: input.reference ?? null, note: input.note ?? null, recordedBy: user.id } });
@@ -84,7 +84,7 @@ export class ProviderBillingService {
 
   async void(user: AuthUser, id: string) {
     const inv = await this.db.providerInvoice.findUnique({ where: { id } });
-    if (!inv) throw new NotFoundException('Invoice not found');
+    if (!inv || !user.tenantIds?.includes(inv.tenantId)) throw new NotFoundException('Invoice not found');
     if (inv.status !== 'OPEN') throw new ConflictException(`This invoice is already ${inv.status.toLowerCase()}`);
     await this.db.$transaction(async (tx) => {
       await tx.providerInvoice.updateMany({ where: { id, status: 'OPEN' }, data: { status: 'VOID', recordedBy: user.id } });
@@ -96,6 +96,7 @@ export class ProviderBillingService {
 
   /** Puts a provider on a package (or changes it): price, grace, and by default the limits. Starts billing with a first invoice if there is none. */
   async set(user: AuthUser, tenantId: string, input: z.infer<typeof setBillingSchema>) {
+    tenantScope(user, tenantId); // a provider this super admin may act on
     if (!(await this.db.tenant.count({ where: { id: tenantId } }))) throw new NotFoundException('Provider not found');
     const tier = PLATFORM_TIERS[input.tier]!;
     const price = input.price ?? tier.price;
@@ -131,8 +132,8 @@ export class ProviderBillingController {
 
   @Can(AccessPolicy, 'superAdmin')
   @Get('provider-invoices')
-  list(@Query({ schema: invoicesQuery }) q: z.infer<typeof invoicesQuery>) {
-    return this.billing.list(q);
+  list(@CurrentUser() user: AuthUser, @Query({ schema: invoicesQuery }) q: z.infer<typeof invoicesQuery>) {
+    return this.billing.list(user, q);
   }
 
   @Can(AccessPolicy, 'superAdmin')

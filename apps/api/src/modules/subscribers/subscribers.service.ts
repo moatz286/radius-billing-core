@@ -7,7 +7,7 @@ import { isUniqueViolation } from '../../common/db-errors.js';
 import { mayDo, type Permission } from '../../common/permissions.js';
 import { Decimal, fmt, saleTotal } from '../../common/money.js';
 import { pageOf } from '../../common/pagination.js';
-import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { resellerScope, tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { PlansService } from '../plans/plans.service.js';
@@ -330,7 +330,7 @@ export class SubscribersService {
 
   /** The live subscribers, or with `trashed` the ones in the trash. */
   private visible(user: AuthUser, tenantId?: string, trashed = false): Prisma.SubscriberWhereInput {
-    const where: Prisma.SubscriberWhereInput = { ...(user.role === 'SUPER_ADMIN' && !tenantId ? {} : { tenantId: tenantScope(user, tenantId) }), status: trashed ? 'TRASHED' : { not: 'TRASHED' } };
+    const where: Prisma.SubscriberWhereInput = { ...(tenantWhere(user, tenantId)), status: trashed ? 'TRASHED' : { not: 'TRASHED' } };
     const own = resellerScope(user);
     if (own) where.resellerId = own;
     return where;

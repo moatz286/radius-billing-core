@@ -107,6 +107,24 @@ describe.skipIf(!TEST_DB_URL)('provider sign-up requests', () => {
       expect((await t.call('GET', `/tenants/${mine.id}`, { token: superAdmin.token })).status).toBe(200);
     });
 
+    it('keeps one super admin out of another one\'s provider on every kind of endpoint', async () => {
+      const mine = await t.user({ role: 'SUPER_ADMIN' });
+      const rival = await t.user({ role: 'SUPER_ADMIN' });
+      const made = (await t.call('POST', '/tenants', { token: rival.token, body: { slug: 'rivals-net', name: 'Rivals', currency: 'SDG', admin: { email: 'rival-admin@example.com', password: 'a-long-password-1' } } })).body;
+      const asMine = (path: string) => t.call('GET', `${path}${path.includes('?') ? '&' : '?'}tenantId=${made.id}`, { token: mine.token });
+      for (const path of ['/plans', '/subscribers', '/vouchers', '/nas', '/resellers', '/payments/receipts', '/outlets', '/billing']) {
+        const res = await asMine(path);
+        expect([403, 404], `${path} answered ${res.status}`).toContain(res.status);
+      }
+      expect((await t.call('PUT', `/tenants/${made.id}/limits`, { token: mine.token, body: { subscribers: 5 } })).status).toBe(403);
+      expect((await t.call('PUT', `/tenants/${made.id}/billing`, { token: mine.token, body: { tier: 'P100' } })).status).toBe(403);
+      const invoices = (await t.call('GET', '/provider-invoices', { token: mine.token })).body;
+      expect(invoices.every((x: { tenantId: string }) => x.tenantId !== made.id)).toBe(true);
+      // the owner reaches it
+      expect((await asMine('/plans')).status).toBe(403);
+      expect((await t.call('GET', `/plans?tenantId=${made.id}`, { token: rival.token })).status).toBe(200);
+    });
+
     it('says the email is taken, by code, when a provider signs up with an email that is in use', async () => {
       const email = `taken${++n}@example.com`;
       const body = { companyName: 'Dup Net', contactName: 'Omar', email, phone: '+249911111111', password: 'a-long-password-1', tier: 'P100' };

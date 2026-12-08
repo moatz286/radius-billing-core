@@ -73,6 +73,7 @@ export class TenantLimitsService {
   }
 
   async set(user: AuthUser, tenantId: string, input: SetLimits) {
+    tenantScope(user, tenantId); // a provider this super admin may act on
     const tenant = await this.db.tenant.findUnique({ where: { id: tenantId }, select: { id: true } });
     if (!tenant) throw new NotFoundException('Provider not found');
     await this.write(tenantId, input, user.id);

@@ -2,7 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService, Prisma, type TxType } from '@app/database';
 import { z } from 'zod';
 import { pageOf, pageSchema } from '../../common/pagination.js';
-import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { resellerScope, tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { rangeSchema, resolveRange } from './reports.service.js';
 
@@ -94,7 +94,7 @@ export class DistributorsService {
   async log(user: AuthUser, resellerId: string, q: DistributorLog) {
     const own = resellerScope(user);
     if (own && own !== resellerId) throw new NotFoundException('Reseller not found');
-    const reseller = await this.db.reseller.findFirst({ where: { id: resellerId, ...(user.role === 'SUPER_ADMIN' ? {} : { tenantId: user.tenantId ?? '' }) } });
+    const reseller = await this.db.reseller.findFirst({ where: { id: resellerId, ...tenantWhere(user) } });
     if (!reseller) throw new NotFoundException('Reseller not found');
     const { from, to } = resolveRange({ from: q.from, to: q.to });
     const types: TxType[] = q.type ? [q.type] : ['VOUCHER_SALE', 'SUBSCRIPTION', 'REFUND', 'TOPUP', 'ADJUSTMENT'];

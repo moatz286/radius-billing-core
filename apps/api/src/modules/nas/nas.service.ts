@@ -4,7 +4,7 @@ import { CryptoService } from '@app/crypto';
 import { DatabaseService, Prisma, type NasDevice } from '@app/database';
 import { conflict, ErrorCode } from '../../common/api-error.js';
 import { isUniqueViolation } from '../../common/db-errors.js';
-import { tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { loadEnv } from '../../config/env.js';
@@ -107,7 +107,7 @@ export class NasService {
   }
 
   async list(user: AuthUser, q: ListNas) {
-    const where: Prisma.NasDeviceWhereInput = user.role === 'SUPER_ADMIN' && !q.tenantId ? {} : { tenantId: tenantScope(user, q.tenantId) };
+    const where: Prisma.NasDeviceWhereInput = tenantWhere(user, q.tenantId);
     if (q.groupId) where.groupId = q.groupId;
     if (q.ungrouped) where.groupId = null;
     if (q.q) {
@@ -150,7 +150,7 @@ export class NasService {
 
   /** How many devices are in each health state, and how many sessions are open across them. */
   async summary(user: AuthUser, q: SummaryNas) {
-    const where: Prisma.NasDeviceWhereInput = user.role === 'SUPER_ADMIN' && !q.tenantId ? {} : { tenantId: tenantScope(user, q.tenantId) };
+    const where: Prisma.NasDeviceWhereInput = tenantWhere(user, q.tenantId);
     const rows = await this.db.nasDevice.findMany({ where });
     const live = await this.activity(rows);
     const byStatus: Record<DeviceStatus, number> = { online: 0, degraded: 0, offline: 0, unknown: 0, disabled: 0 };
@@ -259,7 +259,7 @@ export class NasService {
   }
 
   async find(user: AuthUser, id: number): Promise<NasDevice> {
-    const nas = await this.db.nasDevice.findFirst({ where: { id, ...(user.role === 'SUPER_ADMIN' ? {} : { tenantId: user.tenantId ?? '' }) } });
+    const nas = await this.db.nasDevice.findFirst({ where: { id, ...tenantWhere(user) } });
     if (!nas) throw new NotFoundException('Device not found');
     return nas;
   }

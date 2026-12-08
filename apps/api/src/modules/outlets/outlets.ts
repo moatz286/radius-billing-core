@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { DatabaseService, Prisma, type Outlet } from '@app/database';
 import { AccessPolicy } from '../../common/access.policy.js';
 import { isUniqueViolation } from '../../common/db-errors.js';
-import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { resellerScope, tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 
@@ -63,7 +63,7 @@ export class OutletsService {
 
   /** A reseller's outlets are theirs; an admin sees the provider's. */
   private scope(user: AuthUser, tenantId?: string): Prisma.OutletWhereInput {
-    const where: Prisma.OutletWhereInput = user.role === 'SUPER_ADMIN' && !tenantId ? {} : { tenantId: tenantScope(user, tenantId) };
+    const where: Prisma.OutletWhereInput = tenantWhere(user, tenantId);
     const own = resellerScope(user);
     if (own) where.resellerId = own;
     return where;
@@ -164,7 +164,7 @@ export class OutletsService {
   /** Hands an existing batch to an outlet of the same owner, or takes it back (null). */
   async assign(user: AuthUser, batchId: string, input: AssignBatch) {
     const own = resellerScope(user);
-    const batch = await this.db.voucherBatch.findFirst({ where: { id: batchId, ...(user.role === 'SUPER_ADMIN' ? {} : { tenantId: tenantScope(user) }), ...(own ? { resellerId: own } : {}) } });
+    const batch = await this.db.voucherBatch.findFirst({ where: { id: batchId, ...tenantWhere(user), ...(own ? { resellerId: own } : {}) } });
     if (!batch) throw new NotFoundException('Batch not found');
     if (input.outletId && !(await this.db.outlet.findFirst({ where: { id: input.outletId, tenantId: batch.tenantId, isActive: true, resellerId: batch.resellerId }, select: { id: true } }))) throw new NotFoundException('Outlet not found');
     await this.db.$transaction(async (tx) => {

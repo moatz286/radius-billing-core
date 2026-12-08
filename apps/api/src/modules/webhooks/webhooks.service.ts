@@ -5,7 +5,7 @@ import { DatabaseService, Prisma } from '@app/database';
 import { PaymentError, defaultProviders, ProviderParseError, type PaymentProviderAdapter } from '@app/payments';
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { pageOf } from '../../common/pagination.js';
-import { tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { PaymentsApiService } from '../payments/payments.service.js';
@@ -147,11 +147,7 @@ export class WebhooksService {
   /** What providers have sent, newest first, so a refused payment can be found and settled by hand. */
   async listCallbacks(user: AuthUser, q: ListCallbacks) {
     const where: Prisma.PaymentCallbackWhereInput = {};
-    if (user.role === 'SUPER_ADMIN') {
-      if (q.tenantId) where.tenantId = q.tenantId;
-    } else {
-      where.tenantId = tenantScope(user, q.tenantId);
-    }
+    Object.assign(where, tenantWhere(user, q.tenantId));
     if (q.status) where.status = q.status;
     const rows = await this.db.paymentCallback.findMany({
       where,

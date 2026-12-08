@@ -44,7 +44,8 @@ export class LogsService {
    */
   async logins(user: AuthUser, q: ListLogins) {
     const conditions: Prisma.Sql[] = [];
-    if (!(user.role === 'SUPER_ADMIN' && !q.tenantId)) conditions.push(Prisma.sql`COALESCE(v."tenantId", s."tenantId") = ${tenantScope(user, q.tenantId)}::uuid`);
+    if (user.role === 'SUPER_ADMIN' && !q.tenantId) conditions.push(Prisma.sql`COALESCE(v."tenantId", s."tenantId") = ANY(${user.tenantIds ?? []}::uuid[])`);
+    else conditions.push(Prisma.sql`COALESCE(v."tenantId", s."tenantId") = ${tenantScope(user, q.tenantId)}::uuid`);
     const reseller = resellerScope(user);
     if (reseller) conditions.push(Prisma.sql`COALESCE(v."resellerId", s."resellerId") = ${reseller}::uuid`);
     if (q.username) conditions.push(Prisma.sql`p.username IN (${q.username}, ${q.username.toUpperCase()}, ${q.username.toLowerCase()})`);

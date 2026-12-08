@@ -7,7 +7,7 @@ import { AccessPolicy } from '../../common/access.policy.js';
 import { ErrorCode, conflict } from '../../common/api-error.js';
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { PERMISSIONS, PERMISSION_LIST } from '../../common/permissions.js';
-import { tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 
@@ -62,7 +62,7 @@ export class StaffRolesService {
   }
 
   private async find(user: AuthUser, id: string): Promise<StaffRole> {
-    const row = await this.db.staffRole.findFirst({ where: { id, ...(user.role === 'SUPER_ADMIN' ? {} : { tenantId: user.tenantId ?? '' }) } });
+    const row = await this.db.staffRole.findFirst({ where: { id, ...tenantWhere(user) } });
     if (!row) throw new NotFoundException('Role not found');
     return row;
   }

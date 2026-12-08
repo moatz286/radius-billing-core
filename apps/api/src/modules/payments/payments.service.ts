@@ -33,7 +33,7 @@ import { isUniqueViolation } from '../../common/db-errors.js';
 import { khartoumDayEnd, khartoumDayStart } from '../../common/khartoum.js';
 import { Decimal, fmt } from '../../common/money.js';
 import { pageOf } from '../../common/pagination.js';
-import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { resellerScope, tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { presentPlan } from '../plans/plans.service.js';
@@ -331,11 +331,7 @@ export class PaymentsApiService {
     if (q.decision !== 'ALL') where.decision = q.decision;
     if (q.trxId) where.claimedTrxId = q.trxId;
     if (q.from || q.to) where.uploadedAt = { ...(q.from && { gte: khartoumDayStart(q.from) }), ...(q.to && { lt: khartoumDayEnd(q.to) }) };
-    if (user.role === 'SUPER_ADMIN') {
-      if (q.tenantId) where.tenantId = q.tenantId;
-    } else {
-      where.tenantId = tenantScope(user, q.tenantId);
-    }
+    Object.assign(where, tenantWhere(user, q.tenantId));
     // The review queue is oldest first, so nothing waits forever; looking back through decided receipts is newest first.
     const dir = q.decision === 'PENDING' ? 'asc' : 'desc';
     const rows = await this.db.paymentReceipt.findMany({
@@ -404,7 +400,7 @@ export class PaymentsApiService {
 
   private async findReceipt(user: AuthUser, id: string) {
     const r = await this.db.paymentReceipt.findFirst({
-      where: { id, ...(user.role === 'SUPER_ADMIN' ? {} : { tenantId: user.tenantId ?? '' }) },
+      where: { id, ...tenantWhere(user) },
     });
     if (!r) throw new NotFoundException('Receipt not found');
     return r;

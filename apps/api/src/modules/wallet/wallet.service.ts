@@ -12,7 +12,7 @@ import { CodedHttpException, ErrorCode, conflict } from '../../common/api-error.
 import { isUniqueViolation } from '../../common/db-errors.js';
 import { Decimal, fmt, saleTotal } from '../../common/money.js';
 import { pageOf } from '../../common/pagination.js';
-import { resellerScope, tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { resellerScope, tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { PlansService } from '../plans/plans.service.js';
@@ -243,7 +243,7 @@ export class WalletService {
   async refundSale(user: AuthUser, saleId: string) {
     this.resellers.assertAdmin(user);
     const sale = await this.db.transaction.findFirst({
-      where: { id: saleId, type: 'VOUCHER_SALE', ...(user.role === 'SUPER_ADMIN' ? {} : { tenantId: user.tenantId ?? '' }) },
+      where: { id: saleId, type: 'VOUCHER_SALE', ...tenantWhere(user) },
     });
     if (!sale || !sale.batchId) throw new NotFoundException('Sale not found');
     try {
@@ -291,11 +291,7 @@ export class WalletService {
 
   async listTransactions(user: AuthUser, q: ListTransactions) {
     const where: Prisma.TransactionWhereInput = {};
-    if (user.role === 'SUPER_ADMIN') {
-      if (q.tenantId) where.tenantId = q.tenantId;
-    } else {
-      where.tenantId = tenantScope(user, q.tenantId);
-    }
+    Object.assign(where, tenantWhere(user, q.tenantId));
     const own = resellerScope(user);
     if (own) where.resellerId = own;
     else if (q.resellerId) where.resellerId = q.resellerId;

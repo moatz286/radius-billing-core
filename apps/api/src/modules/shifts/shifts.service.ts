@@ -5,7 +5,7 @@ import { isUniqueViolation } from '../../common/db-errors.js';
 import { khartoumDayEnd, khartoumDayStart } from '../../common/khartoum.js';
 import { Decimal, fmt } from '../../common/money.js';
 import { pageOf } from '../../common/pagination.js';
-import { tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import type { CloseShift, ListShifts, OpenShift } from './shifts.schemas.js';
@@ -94,12 +94,7 @@ export class ShiftsService {
 
   async list(user: AuthUser, q: ListShifts) {
     const where: Prisma.ShiftWhereInput = {};
-    if (user.role === 'SUPER_ADMIN') {
-      if (!q.tenantId) throw new BadRequestException('tenantId is required for a super admin');
-      where.tenantId = q.tenantId;
-    } else {
-      where.tenantId = tenantScope(user, q.tenantId);
-    }
+    where.tenantId = tenantScope(user, q.tenantId);
     if (user.role === 'RESELLER') {
       if (q.userId && q.userId !== user.id) throw new ForbiddenException('You can only see your own shifts');
       where.userId = user.id;
@@ -130,7 +125,7 @@ export class ShiftsService {
     const shift = await this.db.shift.findFirst({
       where: {
         id,
-        ...(user.role === 'SUPER_ADMIN' ? {} : { tenantId: user.tenantId ?? '' }),
+        ...tenantWhere(user),
         ...(user.role === 'RESELLER' ? { userId: user.id } : {}),
       },
     });

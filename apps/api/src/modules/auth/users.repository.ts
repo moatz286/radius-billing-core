@@ -12,7 +12,7 @@ type UserRow = {
   staffRoleId?: string | null;
 };
 
-const toAuthUser = (u: UserRow, permissions: string[] | null = null): AuthUser => ({
+const toAuthUser = (u: UserRow, permissions: string[] | null = null, tenantIds?: string[]): AuthUser => ({
   id: u.id,
   tenantId: u.tenantId,
   resellerId: u.resellerId,
@@ -20,6 +20,7 @@ const toAuthUser = (u: UserRow, permissions: string[] | null = null): AuthUser =
   email: u.email,
   locale: u.locale,
   permissions,
+  ...(tenantIds ? { tenantIds } : {}),
 });
 
 @Injectable()
@@ -30,7 +31,13 @@ export class UsersRepository {
   async findActiveById(id: string): Promise<AuthUser | null> {
     const u = await this.db.user.findFirst({ where: { id, isActive: true } });
     if (!u || !(await this.resellerIsActive(u)) || !(await this.tenantIsActive(u))) return null;
-    return toAuthUser(u, await this.permissionsOf(u));
+    return toAuthUser(u, await this.permissionsOf(u), await this.reachableTenants(u));
+  }
+
+  /** The providers a super admin may act on, read on every request so a new one shows at once. Nobody else has a list. */
+  private async reachableTenants(u: UserRow): Promise<string[] | undefined> {
+    if (u.role !== 'SUPER_ADMIN') return undefined;
+    return (await this.db.tenant.findMany({ where: { OR: [{ createdById: u.id }, { createdById: null }] }, select: { id: true } })).map((t) => t.id);
   }
 
   /** The permissions of an administrator's staff role, read on every request so an edited role applies at once; null when they have none. A role that has gone grants nothing. */
@@ -55,7 +62,7 @@ export class UsersRepository {
   /** The user and their hash, for sign-in only. The hash never leaves this module's callers' scope. */
   async findCredentials(email: string): Promise<{ user: AuthUser; passwordHash: string } | null> {
     const u = await this.db.user.findFirst({ where: { email: email.toLowerCase(), isActive: true } });
-    return u && (await this.resellerIsActive(u)) && (await this.tenantIsActive(u)) ? { user: toAuthUser(u, await this.permissionsOf(u)), passwordHash: u.passwordHash } : null;
+    return u && (await this.resellerIsActive(u)) && (await this.tenantIsActive(u)) ? { user: toAuthUser(u, await this.permissionsOf(u), await this.reachableTenants(u)), passwordHash: u.passwordHash } : null;
   }
 
   /** True when this token was signed out. A primary-key lookup, made on every request. */
