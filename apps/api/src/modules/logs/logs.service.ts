@@ -44,7 +44,7 @@ export class LogsService {
    */
   async logins(user: AuthUser, q: ListLogins) {
     const conditions: Prisma.Sql[] = [];
-    if (user.role === 'SUPER_ADMIN' && !q.tenantId) conditions.push(Prisma.sql`COALESCE(v."tenantId", s."tenantId") = ANY(${user.tenantIds ?? []}::uuid[])`);
+    if (user.role === 'SUPER_ADMIN' && !q.tenantId) conditions.push(Prisma.sql`(COALESCE(v."tenantId", s."tenantId") IS NULL OR COALESCE(v."tenantId", s."tenantId") = ANY(${user.tenantIds ?? []}::uuid[]))`); // attempts for names that belong to no provider stay visible
     else conditions.push(Prisma.sql`COALESCE(v."tenantId", s."tenantId") = ${tenantScope(user, q.tenantId)}::uuid`);
     const reseller = resellerScope(user);
     if (reseller) conditions.push(Prisma.sql`COALESCE(v."resellerId", s."resellerId") = ${reseller}::uuid`);

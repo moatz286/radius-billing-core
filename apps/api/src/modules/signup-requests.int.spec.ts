@@ -116,7 +116,7 @@ describe.skipIf(!TEST_DB_URL)('provider sign-up requests', () => {
         const res = await asMine(path);
         expect([403, 404], `${path} answered ${res.status}`).toContain(res.status);
       }
-      expect((await t.call('PUT', `/tenants/${made.id}/limits`, { token: mine.token, body: { subscribers: 5 } })).status).toBe(403);
+      expect((await t.call('PUT', `/tenants/${made.id}/limits`, { token: mine.token, body: { subscribers: 5, servers: 1, cardsPerMonth: 10 } })).status).toBe(403);
       expect((await t.call('PUT', `/tenants/${made.id}/billing`, { token: mine.token, body: { tier: 'P100' } })).status).toBe(403);
       const invoices = (await t.call('GET', '/provider-invoices', { token: mine.token })).body;
       expect(invoices.every((x: { tenantId: string }) => x.tenantId !== made.id)).toBe(true);
