@@ -141,7 +141,9 @@ The script needs the hub's details from the API's environment. A missing one sho
 | `RADIUS_SERVER_TUNNEL_IP` | where FreeRADIUS listens in the tunnel (defaults to the hub) |
 
 The hub's side: `GET /nas/wireguard/hub-peers` (platform operator) returns one `[Peer]` block per active router, to add to the
-hub's WireGuard config.
+hub's WireGuard config. The hub is one machine for the whole platform, so by design this lists **every** provider's routers
+(a public key and a tunnel address each; leaving a provider out would cut its routers off). `?tenantId=` narrows it to one of
+the caller's own providers.
 
 ## Health
 

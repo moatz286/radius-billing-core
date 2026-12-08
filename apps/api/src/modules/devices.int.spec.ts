@@ -199,6 +199,13 @@ describe.skipIf(!TEST_DB_URL)('device health and provisioning', () => {
       expect((await t.call('GET', '/nas/wireguard/hub-peers', { token: adminA.token })).status).toBe(403);
       expect((await t.call('GET', '/nas/wireguard/hub-peers')).status).toBe(401);
     });
+    it('can be narrowed to one provider', async () => {
+      const d = await make();
+      const only = await t.call('GET', `/nas/wireguard/hub-peers?tenantId=${tenantB.id}`, { token: root.token });
+      expect(only.status).toBe(200);
+      expect(String(only.body)).not.toContain(d.wgPublicKey);
+      expect((await t.call('GET', `/nas/wireguard/hub-peers?tenantId=${tenantA.id}`, { token: root.token })).status).toBe(200);
+    });
     it('leaves a switched-off router out of the hub peers', async () => {
       const d = await make();
       await t.call('PATCH', `/nas/${d.id}`, { token: adminA.token, body: { isActive: false } });

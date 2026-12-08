@@ -45,8 +45,8 @@ export class NasController {
   @Header('Content-Type', 'text/plain; charset=utf-8')
   @Header('Cache-Control', 'private, no-store')
   @Get('wireguard/hub-peers')
-  hubPeers() {
-    return this.nas.hubPeersText();
+  hubPeers(@CurrentUser() user: AuthUser, @Query('tenantId') tenantId?: string) {
+    return this.nas.hubPeersText(user, tenantId);
   }
 
   @Staff('devices.manage')

@@ -190,9 +190,13 @@ export class NasService {
     return { routerosScript: script, missingSettings: missing };
   }
 
-  /** The hub's side: one WireGuard peer per active router. For the platform operator. */
-  async hubPeersText(): Promise<string> {
-    const devices = await this.db.nasDevice.findMany({ where: { isActive: true }, orderBy: { id: 'asc' }, select: { shortname: true, tunnelIp: true, wgPublicKey: true } });
+  /**
+   * The hub's side: one WireGuard peer per active router. The hub is one machine for the whole platform, so with no
+   * `tenantId` every provider's routers are listed (leaving some out would cut them off); `tenantId` narrows it to one of
+   * the caller's own providers.
+   */
+  async hubPeersText(user: AuthUser, tenantId?: string): Promise<string> {
+    const devices = await this.db.nasDevice.findMany({ where: { isActive: true, ...(tenantId ? { tenantId: tenantScope(user, tenantId) } : {}) }, orderBy: { id: 'asc' }, select: { shortname: true, tunnelIp: true, wgPublicKey: true } });
     return hubPeers(devices);
   }
 
