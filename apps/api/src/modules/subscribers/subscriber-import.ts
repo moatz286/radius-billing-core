@@ -14,6 +14,7 @@ import { newSubscriberPassword } from './subscribers.service.js';
 import { passwordSchema, usernameSchema } from './subscribers.schemas.js';
 import { normalizeMac } from '@app/radius';
 import { Staff } from '../../common/staff.decorator.js';
+import { TenantLimitsService } from '../tenant-limits/tenant-limits.js';
 
 export const IMPORT_MAX_ROWS = 2000;
 
@@ -78,6 +79,7 @@ export class SubscriberImportService {
   constructor(
     private readonly db: DatabaseService,
     private readonly audit: AuditService,
+    private readonly limits: TenantLimitsService,
   ) {}
 
   async import(user: AuthUser, input: ImportBody) {
@@ -177,6 +179,7 @@ export class SubscriberImportService {
       results.push({ row, username, ok: true });
     });
 
+    await this.limits.assertRoom(tenantId, 'subscribers', work.length); // a check run says so before anything is imported
     if (!input.dryRun) {
       for (const { index, parsed: p } of work) {
         try {

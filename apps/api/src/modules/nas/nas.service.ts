@@ -11,6 +11,7 @@ import { loadEnv } from '../../config/env.js';
 import { deviceHealth, type DeviceStatus, type Health } from './device-health.js';
 import { hubPeers, routerScript, type ProvisionSettings } from './provision.js';
 import type { CreateNas, ListNas, SummaryNas, UpdateNas } from './nas.schemas.js';
+import { TenantLimitsService } from '../tenant-limits/tenant-limits.js';
 
 /** What the router set-up script needs from the server's settings. */
 export function provisionSettings(env: Pick<ReturnType<typeof loadEnv>, 'WG_HUB_PUBLIC_KEY' | 'WG_HUB_ENDPOINT' | 'WG_HUB_TUNNEL_IP' | 'RADIUS_SERVER_TUNNEL_IP'> = loadEnv()): ProvisionSettings {
@@ -63,12 +64,14 @@ export class NasService {
   constructor(
     private readonly db: DatabaseService,
     private readonly audit: AuditService,
+    private readonly limits: TenantLimitsService,
     private readonly crypto: CryptoService,
   ) {}
 
   /** Registers a device. The RADIUS secret is in this response only: configure it on the router now. */
   async create(user: AuthUser, input: CreateNas) {
     const tenantId = tenantScope(user, input.tenantId);
+    await this.limits.assertRoom(tenantId, 'servers', 1);
     const apiPassEnc = input.apiPassword ? this.encrypt(input.apiPassword) : null;
     if (input.groupId) await this.groupOf(tenantId, input.groupId);
     const secret = newRadiusSecret();

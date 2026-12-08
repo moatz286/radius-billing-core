@@ -9,6 +9,7 @@ import { PlansService } from '../plans/plans.service.js';
 import { CSV_BOM, csvRow } from '../../common/csv.js';
 import { formatKhartoum } from '../../common/khartoum.js';
 import type { CreateBatch, ExportVouchers, ListVouchers } from './vouchers.schemas.js';
+import { TenantLimitsService } from '../tenant-limits/tenant-limits.js';
 
 const EXPORT_PAGE = 1000;
 
@@ -40,6 +41,7 @@ export class VouchersService {
   constructor(
     private readonly db: DatabaseService,
     private readonly audit: AuditService,
+    private readonly limits: TenantLimitsService,
     private readonly plans: PlansService,
   ) {}
 
@@ -53,6 +55,7 @@ export class VouchersService {
     const plan = await this.plans.find({ ...user, role: user.role }, input.planId);
     if (plan.tenantId !== tenantId) throw new NotFoundException('Plan not found');
     if (!plan.isActive) throw new BadRequestException('This plan is not active');
+    await this.limits.assertRoom(tenantId, 'cardsPerMonth', input.quantity);
     if (input.resellerId) {
       const reseller = await this.db.reseller.findFirst({ where: { id: input.resellerId, tenantId, isActive: true } });
       if (!reseller) throw new NotFoundException('Reseller not found');

@@ -33,6 +33,7 @@ export const ErrorCode = {
   APP_NOT_ENABLED: 'APP_NOT_ENABLED',
   APP_PERMISSION_DENIED: 'APP_PERMISSION_DENIED',
   APP_ACCOUNT_LOCKED: 'APP_ACCOUNT_LOCKED',
+  LIMIT_REACHED: 'LIMIT_REACHED',
 } as const;
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
 

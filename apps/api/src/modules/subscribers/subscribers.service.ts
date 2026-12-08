@@ -13,6 +13,7 @@ import type { AuthUser } from '../auth/auth-user.js';
 import { PlansService } from '../plans/plans.service.js';
 import { InsufficientFundsException } from '../wallet/wallet.service.js';
 import { BULK_MAX, type Bulk, type CreateSubscriber, type BuyAddOn, type EntryBody, type LedgerQuery, type QuotaBody, type UsageBody, type ListSubscribers, type PasswordBody, type Renew, type SetExpiry, type SummarySubscribers, type TrashAction, type TrashList, type UpdateSubscriber } from './subscribers.schemas.js';
+import { TenantLimitsService } from '../tenant-limits/tenant-limits.js';
 
 const DAY_MS = 86_400_000;
 const ONLINE_WINDOW = "interval '2 hours'";
@@ -107,6 +108,7 @@ export class SubscribersService {
   constructor(
     private readonly db: DatabaseService,
     private readonly audit: AuditService,
+    private readonly limits: TenantLimitsService,
     private readonly plans: PlansService,
   ) {}
 
@@ -128,6 +130,7 @@ export class SubscribersService {
     if (groupId) await this.groupOf(tenantId, groupId);
     if (resellerId && !(await this.db.reseller.findFirst({ where: { id: resellerId, tenantId, isActive: true } }))) throw new NotFoundException('Reseller not found');
 
+    await this.limits.assertRoom(tenantId, 'subscribers', 1);
     const idempotencyKey = input.activate ? `subscription:create:${own ?? user.id}:${requireKey(key)}` : null;
     if (idempotencyKey) {
       const replay = await this.replayCreate(user, idempotencyKey, input);
@@ -547,6 +550,7 @@ export class SubscribersService {
   /** Brings subscribers back as they were: disabled if an admin had locked them, else active until their paid end or expired after it. */
   async restore(user: AuthUser, input: TrashAction) {
     const rows = await this.trashedIds(user, input);
+    for (const t of new Set(rows.map((r) => r.tenantId))) await this.limits.assertRoom(t, 'subscribers', rows.filter((r) => r.tenantId === t).length);
     const results: { id: string; username: string | null; ok: boolean; code?: string; message?: string; status?: string }[] = [];
     for (const sub of rows) {
       const status = sub.disabledReason ? 'DISABLED' : !sub.expiresAt ? 'PENDING' : sub.expiresAt > new Date() ? 'ACTIVE' : 'EXPIRED';

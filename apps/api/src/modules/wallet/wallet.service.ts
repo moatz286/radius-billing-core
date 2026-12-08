@@ -18,6 +18,7 @@ import type { AuthUser } from '../auth/auth-user.js';
 import { PlansService } from '../plans/plans.service.js';
 import { ResellersService, presentReseller } from '../resellers/resellers.service.js';
 import type { Adjust, ListTransactions, Sale } from './wallet.schemas.js';
+import { TenantLimitsService } from '../tenant-limits/tenant-limits.js';
 
 export function presentTransaction(t: Transaction) {
   return {
@@ -47,6 +48,7 @@ export class WalletService {
   constructor(
     private readonly db: DatabaseService,
     private readonly audit: AuditService,
+    private readonly limits: TenantLimitsService,
     private readonly plans: PlansService,
     private readonly resellers: ResellersService,
   ) {}
@@ -78,6 +80,7 @@ export class WalletService {
 
     const plan = await this.plans.find(user, input.planId); // 404 for another tenant's plan, or an inactive one a reseller asks for
     if (direct && !plan.isActive) throw new NotFoundException('Plan not found');
+    await this.limits.assertRoom(plan.tenantId, 'cardsPerMonth', input.quantity);
     const retailTotal = plan.price.mul(input.quantity);
     const tender = this.tenderFor(input, retailTotal);
     if (input.outletId && !(await this.db.outlet.findFirst({ where: { id: input.outletId, tenantId: plan.tenantId, isActive: true, resellerId }, select: { id: true } }))) throw new NotFoundException('Outlet not found');
