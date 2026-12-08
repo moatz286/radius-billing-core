@@ -11,6 +11,7 @@ import { loadEnv } from './config/env.js';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { TenantsModule } from './modules/tenants/tenants.module.js';
+import { PlatformModule } from './modules/platform/platform.js';
 import { UsersModule } from './modules/users/users.module.js';
 import { ReportsModule } from './modules/reports/reports.module.js';
 import { SessionsModule } from './modules/sessions/sessions.module.js';
@@ -81,6 +82,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     SubscribersModule,
     NasModule,
     TenantsModule,
+    PlatformModule,
     UsersModule,
     SessionsModule,
     ReportsModule,
