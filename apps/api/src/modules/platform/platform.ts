@@ -93,7 +93,7 @@ export class PlatformService {
         suspended: providers.filter((p) => p.status !== 'ACTIVE').length,
         overdue: providers.filter((p) => p.overdue).length,
         owing: providers.reduce((n, p) => n + Number(p.owing), 0).toFixed(2),
-        subscribers: providers.reduce((n, p) => n + p.subscribers.used, 0),
+        subscribers: providers.reduce((n, p) => n + (p.subscribers.used ?? 0), 0),
       },
       health: {
         database, redis,
