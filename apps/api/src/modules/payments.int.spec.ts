@@ -104,7 +104,7 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
       expect(res.body.status).toBe('AWAITING_REVIEW');
       const row = await t.db.paymentReceipt.findFirstOrThrow({ where: { id: res.body.receiptId } });
       expect(row).toMatchObject({ mimeType: 'image/jpeg', decision: 'PENDING', referenceId: ref.id });
-      const stored = await t.download(`/payments/receipts/${row.id}/image`, { token: admin.token });
+      const stored = await t.download(`/payments/receipts/${row.id}/image`, { token: owner.token });
       expect(stored.status).toBe(200);
       expect(stored.type).toContain('image/jpeg');
       expect(stored.data.includes(Buffer.from('PIXELS-'))).toBe(true);
@@ -167,7 +167,7 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
       for (let i = 0; i < 5; i++) {
         const r = await upload(ref.id, trx(), jpeg());
         expect(r.status).toBe(201);
-        await t.call('POST', `/payments/receipts/${r.body.receiptId}/reject`, { token: admin.token, body: { reason: 'Unreadable photo' } });
+        await t.call('POST', `/payments/receipts/${r.body.receiptId}/reject`, { token: owner.token, body: { reason: 'Unreadable photo' } });
       }
       const sixth = await upload(ref.id, trx(), jpeg());
       expect(sixth.status).toBe(409);
@@ -179,66 +179,66 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
     it('lists waiting receipts oldest first, per tenant, with a link to the image', async () => {
       const ref = (await start()).body;
       const r = (await upload(ref.id, trx(), jpeg())).body;
-      const list = await t.call('GET', '/payments/receipts', { token: admin.token });
+      const list = await t.call('GET', `/payments/receipts?tenantId=${tenant.id}`, { token: owner.token });
       const item = list.body.items.find((x: any) => x.id === r.receiptId);
       expect(item).toMatchObject({ decision: 'PENDING', imageUrl: `/payments/receipts/${r.receiptId}/image`, reference: { id: ref.id, amount: '1500.00', kind: 'ONLINE_SALE', status: 'AWAITING_REVIEW' } });
       const times = list.body.items.map((x: any) => Date.parse(x.uploadedAt));
       expect(times).toEqual([...times].sort((a: number, b: number) => a - b));
-      expect((await t.call('GET', '/payments/receipts', { token: otherAdmin.token })).body.items).toHaveLength(0);
+      expect((await t.call('GET', `/payments/receipts?tenantId=${other.id}`, { token: owner.token })).body.items).toHaveLength(0);
     });
 
     it('says what is being bought and from which device, on every item', async () => {
       const ref = (await start({ mac: 'AA:BB:CC:DD:EE:77' })).body;
       const r = (await upload(ref.id, trx(), jpeg())).body;
-      const item = (await t.call('GET', '/payments/receipts', { token: admin.token })).body.items.find((x: any) => x.id === r.receiptId);
+      const item = (await t.call('GET', `/payments/receipts?tenantId=${tenant.id}`, { token: owner.token })).body.items.find((x: any) => x.id === r.receiptId);
       expect(item).toMatchObject({ plan: { id: plan.id, code: 'WEEK', name: plan.name }, customerMac: 'AA:BB:CC:DD:EE:77', reviewedAt: null });
       const noMac = (await upload((await start()).body.id, trx(), jpeg())).body;
-      expect((await t.call('GET', '/payments/receipts', { token: admin.token })).body.items.find((x: any) => x.id === noMac.receiptId).customerMac).toBeNull();
+      expect((await t.call('GET', `/payments/receipts?tenantId=${tenant.id}`, { token: owner.token })).body.items.find((x: any) => x.id === noMac.receiptId).customerMac).toBeNull();
     });
 
     it('looks back over every decision, newest first, and filters by Trx. ID and by Khartoum day', async () => {
       const wanted = trx();
       const a = (await upload((await start()).body.id, wanted, jpeg())).body;
       const b = (await upload((await start()).body.id, trx(), jpeg())).body;
-      await t.call('POST', `/payments/receipts/${a.receiptId}/approve`, { token: admin.token });
-      await t.call('POST', `/payments/receipts/${b.receiptId}/reject`, { token: admin.token, body: { reason: 'Wrong amount' } });
-      const ids = async (q: string, token = admin.token) => (await t.call('GET', `/payments/receipts?limit=200${q}`, { token })).body.items.map((x: any) => x.id);
+      await t.call('POST', `/payments/receipts/${a.receiptId}/approve`, { token: owner.token });
+      await t.call('POST', `/payments/receipts/${b.receiptId}/reject`, { token: owner.token, body: { reason: 'Wrong amount' } });
+      const ids = async (q: string, token = owner.token) => (await t.call('GET', `/payments/receipts?limit=200${q}&tenantId=${tenant.id}`, { token })).body.items.map((x: any) => x.id);
 
       const all = await ids('&decision=ALL');
       expect(all).toEqual(expect.arrayContaining([a.receiptId, b.receiptId]));
-      const times = (await t.call('GET', '/payments/receipts?decision=ALL&limit=200', { token: admin.token })).body.items.map((x: any) => Date.parse(x.uploadedAt));
+      const times = (await t.call('GET', `/payments/receipts?decision=ALL&limit=200&tenantId=${tenant.id}`, { token: owner.token })).body.items.map((x: any) => Date.parse(x.uploadedAt));
       expect(times).toEqual([...times].sort((x: number, y: number) => y - x)); // history is newest first
       expect(await ids('&decision=APPROVED')).toContain(a.receiptId);
       expect(await ids('&decision=APPROVED')).not.toContain(b.receiptId);
       expect(await ids('&decision=REJECTED')).toContain(b.receiptId);
-      const decided = (await t.call('GET', '/payments/receipts?decision=ALL&limit=200', { token: admin.token })).body.items.find((x: any) => x.id === a.receiptId);
+      const decided = (await t.call('GET', `/payments/receipts?decision=ALL&limit=200&tenantId=${tenant.id}`, { token: owner.token })).body.items.find((x: any) => x.id === a.receiptId);
       expect(decided).toMatchObject({ decision: 'APPROVED', reviewedAt: expect.any(String) });
 
       expect(await ids(`&decision=ALL&trxId=${wanted}`)).toEqual([a.receiptId]);
       expect(await ids(`&decision=ALL&trxId=${wanted.replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[Number(d)]!)}`)).toEqual([a.receiptId]); // Arabic-Indic digits
       expect(await ids('&decision=ALL&trxId=12345678901')).toEqual([]);
-      expect((await t.call('GET', '/payments/receipts?trxId=abc', { token: admin.token })).status).toBe(400);
+      expect((await t.call('GET', `/payments/receipts?trxId=abc&tenantId=${tenant.id}`, { token: owner.token })).status).toBe(400);
 
       // Uploaded now: today in Khartoum is in range, a day well before is not.
       const today = new Date(Date.now() + 2 * 3_600_000).toISOString().slice(0, 10);
       expect(await ids(`&decision=ALL&from=${today}&to=${today}`)).toEqual(expect.arrayContaining([a.receiptId, b.receiptId]));
       expect(await ids('&decision=ALL&from=2020-01-01&to=2020-01-02')).toEqual([]);
       expect(await ids(`&decision=ALL&from=${today}`)).toContain(a.receiptId);
-      expect((await t.call('GET', '/payments/receipts?from=2026-11-27&to=2026-11-26', { token: admin.token })).status).toBe(400);
-      expect((await t.call('GET', '/payments/receipts?from=27-11-2026', { token: admin.token })).status).toBe(400);
+      expect((await t.call('GET', `/payments/receipts?from=2026-11-27&to=2026-11-26&tenantId=${tenant.id}`, { token: owner.token })).status).toBe(400);
+      expect((await t.call('GET', `/payments/receipts?from=27-11-2026&tenantId=${tenant.id}`, { token: owner.token })).status).toBe(400);
     });
 
     it('puts the Khartoum day boundary at 22:00 UTC', async () => {
       const r = (await upload((await start()).body.id, trx(), jpeg())).body;
       await t.db.paymentReceipt.update({ where: { id: r.receiptId }, data: { uploadedAt: new Date('2026-11-26T22:30:00Z') } }); // 00:30 on the 27th in Khartoum
-      const ids = async (q: string) => (await t.call('GET', `/payments/receipts?decision=ALL&limit=200${q}`, { token: admin.token })).body.items.map((x: any) => x.id);
+      const ids = async (q: string) => (await t.call('GET', `/payments/receipts?decision=ALL&limit=200${q}&tenantId=${tenant.id}`, { token: owner.token })).body.items.map((x: any) => x.id);
       expect(await ids('&from=2026-11-27&to=2026-11-27')).toContain(r.receiptId);
       expect(await ids('&from=2026-11-26&to=2026-11-26')).not.toContain(r.receiptId);
     });
 
     it('does not show another tenant’s receipts to any filter', async () => {
       const mine = (await upload((await start()).body.id, trx(), jpeg())).body;
-      expect((await t.call('GET', '/payments/receipts?decision=ALL&limit=200', { token: otherAdmin.token })).body.items.map((x: any) => x.id)).not.toContain(mine.receiptId);
+      expect((await t.call('GET', `/payments/receipts?decision=ALL&limit=200&tenantId=${other.id}`, { token: owner.token })).body.items.map((x: any) => x.id)).not.toContain(mine.receiptId);
     });
 
     it('is admin-only, and one tenant cannot see or decide another’s receipt', async () => {
@@ -246,16 +246,17 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
       const r = (await upload(ref.id, trx(), jpeg())).body;
       const reseller = await t.reseller({ tenantId: tenant.id });
       expect((await t.call('GET', '/payments/receipts', { token: reseller.token })).status).toBe(403);
+      expect((await t.call('GET', '/payments/receipts', { token: admin.token })).status).toBe(403); // a provider's own admin does not review: the platform owner does
       expect((await t.call('POST', `/payments/receipts/${r.receiptId}/approve`, { token: reseller.token })).status).toBe(403);
-      expect((await t.download(`/payments/receipts/${r.receiptId}/image`, { token: otherAdmin.token })).status).toBe(404);
-      expect((await t.call('POST', `/payments/receipts/${r.receiptId}/approve`, { token: otherAdmin.token })).status).toBe(404);
-      expect((await t.call('POST', `/payments/receipts/${r.receiptId}/reject`, { token: otherAdmin.token, body: { reason: 'nope nope' } })).status).toBe(404);
+      expect((await t.download(`/payments/receipts/${r.receiptId}/image`, { token: otherAdmin.token })).status).toBe(403);
+      expect((await t.call('POST', `/payments/receipts/${r.receiptId}/approve`, { token: otherAdmin.token })).status).toBe(403);
+      expect((await t.call('POST', `/payments/receipts/${r.receiptId}/reject`, { token: otherAdmin.token, body: { reason: 'nope nope' } })).status).toBe(403);
     });
 
     it('approving an online sale delivers a working voucher exactly once', async () => {
       const ref = (await start({ mac: 'AA:BB:CC:DD:EE:01' })).body;
       const r = (await upload(ref.id, trx(), jpeg())).body;
-      const ok = await t.call('POST', `/payments/receipts/${r.receiptId}/approve`, { token: admin.token });
+      const ok = await t.call('POST', `/payments/receipts/${r.receiptId}/approve`, { token: owner.token });
       expect(ok.body).toEqual({ outcome: 'settled' });
 
       const status = (await t.call('GET', `/payments/${ref.id}/status`)).body;
@@ -271,7 +272,7 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
       expect(ledger).toMatchObject({ type: 'ONLINE_SALE', status: 'SUCCEEDED' });
       expect(ledger.amount.toFixed(2)).toBe('1500.00');
 
-      expect((await t.call('POST', `/payments/receipts/${r.receiptId}/approve`, { token: admin.token })).body).toEqual({ outcome: 'already_settled' });
+      expect((await t.call('POST', `/payments/receipts/${r.receiptId}/approve`, { token: owner.token })).body).toEqual({ outcome: 'already_settled' });
       expect(await t.db.voucher.count({ where: { tenantId: tenant.id, soldAt: { not: null }, username: code } })).toBe(1);
       expect((await t.call('GET', `/payments/${ref.id}/status`)).body.voucher.code).toBe(code);
     });
@@ -280,9 +281,9 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
       const before = await t.db.voucher.count({ where: { tenantId: tenant.id } });
       const ref = (await start()).body;
       const r = (await upload(ref.id, trx(), jpeg())).body;
-      const second = await t.user({ role: 'TENANT_ADMIN', tenantId: tenant.id });
+      const second = await t.user({ role: 'SUPER_ADMIN' });
       const results = await Promise.all([
-        t.call('POST', `/payments/receipts/${r.receiptId}/approve`, { token: admin.token }),
+        t.call('POST', `/payments/receipts/${r.receiptId}/approve`, { token: owner.token }),
         t.call('POST', `/payments/receipts/${r.receiptId}/approve`, { token: second.token }),
       ]);
       expect(results.map((x) => x.status)).toEqual([201, 201]);
@@ -293,20 +294,20 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
       const ref = (await start()).body;
       const t1 = trx();
       const r = (await upload(ref.id, t1, jpeg())).body;
-      const rej = await t.call('POST', `/payments/receipts/${r.receiptId}/reject`, { token: admin.token, body: { reason: 'Amount does not match' } });
+      const rej = await t.call('POST', `/payments/receipts/${r.receiptId}/reject`, { token: owner.token, body: { reason: 'Amount does not match' } });
       expect(rej.body).toEqual({ status: 'REJECTED' });
       expect((await t.call('GET', `/payments/${ref.id}/status`)).body).toMatchObject({ status: 'OPEN', rejectReason: 'Amount does not match' });
-      expect((await t.call('POST', `/payments/receipts/${r.receiptId}/reject`, { token: admin.token, body: { reason: 'Again again' } })).status).toBe(409);
+      expect((await t.call('POST', `/payments/receipts/${r.receiptId}/reject`, { token: owner.token, body: { reason: 'Again again' } })).status).toBe(409);
       // The corrected receipt may reuse the same Trx. ID.
       expect((await upload(ref.id, t1, jpeg())).status).toBe(201);
-      expect((await t.call('POST', `/payments/receipts/${r.receiptId}/reject`, { token: admin.token, body: { reason: 'x' } })).status).toBe(400); // reason too short
+      expect((await t.call('POST', `/payments/receipts/${r.receiptId}/reject`, { token: owner.token, body: { reason: 'x' } })).status).toBe(400); // reason too short
     });
 
     it('approving a rejected receipt is refused', async () => {
       const ref = (await start()).body;
       const r = (await upload(ref.id, trx(), jpeg())).body;
-      await t.call('POST', `/payments/receipts/${r.receiptId}/reject`, { token: admin.token, body: { reason: 'Wrong account' } });
-      expect((await t.call('POST', `/payments/receipts/${r.receiptId}/approve`, { token: admin.token })).status).toBe(409);
+      await t.call('POST', `/payments/receipts/${r.receiptId}/reject`, { token: owner.token, body: { reason: 'Wrong account' } });
+      expect((await t.call('POST', `/payments/receipts/${r.receiptId}/approve`, { token: owner.token })).status).toBe(409);
     });
   });
 
@@ -318,13 +319,13 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
       expect(ref.body).toMatchObject({ kind: 'TOPUP', amount: '2500.50', payTo: { account: ACCOUNT } });
       const up = (await upload(ref.body.id, trx(), jpeg())).body;
       expect((await t.db.reseller.findUniqueOrThrow({ where: { id: r.id } })).balance.toFixed(2)).toBe('100.00'); // not yet
-      await t.call('POST', `/payments/receipts/${up.receiptId}/approve`, { token: admin.token });
+      await t.call('POST', `/payments/receipts/${up.receiptId}/approve`, { token: owner.token });
       expect((await t.db.reseller.findUniqueOrThrow({ where: { id: r.id } })).balance.toFixed(2)).toBe('2600.50');
       const wallet = (await t.call('GET', '/wallet', { token: r.token })).body;
       expect(wallet.balance).toBe('2600.50');
       expect(wallet.recent[0]).toMatchObject({ type: 'TOPUP', amount: '2500.50', balanceAfter: '2600.50', status: 'SUCCEEDED', createdBy: r.userId });
       // Approving twice must not credit twice.
-      await t.call('POST', `/payments/receipts/${up.receiptId}/approve`, { token: admin.token });
+      await t.call('POST', `/payments/receipts/${up.receiptId}/approve`, { token: owner.token });
       expect((await t.db.reseller.findUniqueOrThrow({ where: { id: r.id } })).balance.toFixed(2)).toBe('2600.50');
     });
 
@@ -338,7 +339,7 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
 
   describe('without a screenshot reader', () => {
     it('says so when asked to read a statement, instead of pretending', async () => {
-      const res = await t.call('POST', '/payments/statements/preview', { token: admin.token, raw: { data: jpeg(), type: 'image/jpeg' } });
+      const res = await t.call('POST', '/payments/statements/preview', { token: owner.token, raw: { data: jpeg(), type: 'image/jpeg' } });
       expect(res.status).toBe(503);
     });
   });
@@ -349,17 +350,17 @@ describe.skipIf(!TEST_DB_URL)('payments: portal purchases, receipts, review, top
     });
     it('adds confirmed credit lines and skips ones already entered', async () => {
       const body = lines(3);
-      const first = await t.call('POST', '/payments/statement-lines', { token: admin.token, body });
+      const first = await t.call('POST', '/payments/statement-lines', { token: owner.token, body: { tenantId: tenant.id, ...body } });
       expect(first.body).toEqual({ added: 3, duplicates: 0, settled: 0 });
-      const again = await t.call('POST', '/payments/statement-lines', { token: admin.token, body });
+      const again = await t.call('POST', '/payments/statement-lines', { token: owner.token, body: { tenantId: tenant.id, ...body } });
       expect(again.body).toEqual({ added: 0, duplicates: 3, settled: 0 });
       const stored = await t.db.bankStatementLine.findMany({ where: { tenantId: tenant.id, trxId: body.lines[0].trxId } });
       expect(stored[0]).toMatchObject({ kind: 'TRANSFER', status: 'UNMATCHED', imageKey: 'manual' });
       expect(stored[0].confirmedAt).not.toBeNull();
     });
     it('validates lines and is admin-only', async () => {
-      expect((await t.call('POST', '/payments/statement-lines', { token: admin.token, body: { lines: [] } })).status).toBe(400);
-      expect((await t.call('POST', '/payments/statement-lines', { token: admin.token, body: { lines: [{ postedOn: '20/11/2026', amount: 5, description: 'x' }] } })).status).toBe(400);
+      expect((await t.call('POST', '/payments/statement-lines', { token: owner.token, body: { tenantId: tenant.id, lines: [] } })).status).toBe(400);
+      expect((await t.call('POST', '/payments/statement-lines', { token: owner.token, body: { tenantId: tenant.id, lines: [{ postedOn: '20/11/2026', amount: 5, description: 'x' }] } })).status).toBe(400);
       const r = await t.reseller({ tenantId: tenant.id });
       expect((await t.call('POST', '/payments/statement-lines', { token: r.token, body: lines(1) })).status).toBe(403);
     });

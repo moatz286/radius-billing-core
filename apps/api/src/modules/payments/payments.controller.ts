@@ -77,13 +77,13 @@ export class PaymentsController {
 
   // ---- Admin: the review queue.
 
-  @Staff('payments.review')
+  @Owner()
   @Get('payments/receipts')
   list(@CurrentUser() user: AuthUser, @Query({ schema: listReceiptsSchema }) query: ListReceipts) {
     return this.payments.listReceipts(user, query);
   }
 
-  @Staff('payments.review')
+  @Owner()
   @Header('Cache-Control', 'private, no-store')
   @Get('payments/receipts/:id/image')
   async image(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string) {
@@ -91,27 +91,27 @@ export class PaymentsController {
     return new StreamableFile(blob.data, { type: blob.contentType });
   }
 
-  @Staff('payments.review')
+  @Owner()
   @Post('payments/receipts/:id/approve')
   approve(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string) {
     return this.payments.approve(user, id);
   }
 
-  @Staff('payments.review')
+  @Owner()
   @Post('payments/receipts/:id/reject')
   reject(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Body({ schema: rejectSchema }) body: Reject) {
     return this.payments.reject(user, id, body.reason);
   }
 
   /** The body is a screenshot of the bank statement (image/jpeg, image/png or image/webp). */
-  @Staff('payments.review')
+  @Owner()
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post('payments/statements/preview')
   previewStatement(@Req() req: Request) {
     return this.payments.previewStatement(req.body);
   }
 
-  @Staff('payments.review')
+  @Owner()
   @Post('payments/statement-lines')
   addStatementLines(@CurrentUser() user: AuthUser, @Body({ schema: statementLinesSchema }) body: StatementLines) {
     return this.payments.addStatementLines(user, body);

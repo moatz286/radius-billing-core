@@ -60,7 +60,7 @@ describe.skipIf(!TEST_DB_URL)('reading receipts and statements', () => {
   const upload = async (refId: string, trxId: string) =>
     t.call('POST', `/payments/${refId}/receipt?trxId=${trxId}`, { raw: { data: await png(), type: 'image/png' } });
   const credit = (trxId: string, amount = 95000) =>
-    t.call('POST', '/payments/statement-lines', { token: admin.token, body: { lines: [{ postedOn: khartoumToday(), amount, trxId, description: `Funds Transfer - MB #${trxId}` }] } });
+    t.call('POST', '/payments/statement-lines', { token: owner.token, body: { tenantId: tenant.id, lines: [{ postedOn: khartoumToday(), amount, trxId, description: `Funds Transfer - MB #${trxId}` }] } });
   const status = async (refId: string) => (await t.call('GET', `/payments/${refId}/status`)).body;
   const receiptOf = (id: string) => t.db.paymentReceipt.findUniqueOrThrow({ where: { id } });
 
@@ -75,7 +75,7 @@ describe.skipIf(!TEST_DB_URL)('reading receipts and statements', () => {
       expect(row.parsed).toMatchObject({ trxId: id, amountMinor: 9_500_000, status: 'success', toAccount: ACCOUNT.replaceAll(' ', '') });
       const checks = Object.fromEntries((row.reviewNotes as any[]).map((c) => [c.code, c.result]));
       expect(checks).toMatchObject({ trx_matches_typed: 'pass', amount_exact: 'pass', to_account: 'pass', status_success: 'pass', statement_line: 'unverified' });
-      const queue = (await t.call('GET', '/payments/receipts', { token: admin.token })).body.items.find((x: any) => x.id === up.body.receiptId);
+      const queue = (await t.call('GET', `/payments/receipts?tenantId=${tenant.id}`, { token: owner.token })).body.items.find((x: any) => x.id === up.body.receiptId);
       expect(queue.parsed.trxId).toBe(id);
       expect(queue.checks.length).toBeGreaterThan(0);
     });
@@ -151,7 +151,7 @@ describe.skipIf(!TEST_DB_URL)('reading receipts and statements', () => {
       expect(up.body.status).toBe('AWAITING_REVIEW');
       expect(await receiptOf(up.body.receiptId)).toMatchObject({ parsed: { trxId: null, amountMinor: null, toAccount: null } });
       expect((await credit(id)).body.settled).toBe(0);
-      expect((await t.call('POST', `/payments/receipts/${up.body.receiptId}/approve`, { token: admin.token })).body).toEqual({ outcome: 'settled' });
+      expect((await t.call('POST', `/payments/receipts/${up.body.receiptId}/approve`, { token: owner.token })).body).toEqual({ outcome: 'settled' });
     });
 
     it('is left alone when the reading is garbage', async () => {
@@ -165,7 +165,7 @@ describe.skipIf(!TEST_DB_URL)('reading receipts and statements', () => {
   });
 
   describe('statement previews', () => {
-    const preview = async (token = admin.token, data?: Buffer, type = 'image/png') =>
+    const preview = async (token = owner.token, data?: Buffer, type = 'image/png') =>
       t.call('POST', '/payments/statements/preview', { token, raw: { data: data ?? (await png()), type } });
 
     it('proposes lines from a screenshot, without storing anything', async () => {
@@ -184,14 +184,15 @@ describe.skipIf(!TEST_DB_URL)('reading receipts and statements', () => {
       const res = await preview();
       const credits = res.body.lines.filter((l: any) => Number(l.amount) > 0 && l.trxId);
       expect(credits.length).toBeGreaterThan(0);
-      const submit = await t.call('POST', '/payments/statement-lines', { token: admin.token, body: { lines: credits } });
+      const submit = await t.call('POST', '/payments/statement-lines', { token: owner.token, body: { tenantId: tenant.id, lines: credits } });
       expect(submit.body.added).toBe(credits.length);
     });
 
-    it('is for admins, and refuses a file that is not an image', async () => {
+    it('is for the platform owner only, and refuses a file that is not an image', async () => {
       const r = await t.reseller({ tenantId: tenant.id });
       expect((await preview(r.token)).status).toBe(403);
-      expect((await preview(admin.token, Buffer.from('MZ not an image'), 'image/png')).status).toBe(415);
+      expect((await preview(admin.token)).status).toBe(403); // a provider's own admin may not
+      expect((await preview(owner.token, Buffer.from('MZ not an image'), 'image/png')).status).toBe(415);
     });
   });
 });
