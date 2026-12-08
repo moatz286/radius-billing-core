@@ -75,11 +75,16 @@ export class TenantLimitsService {
   async set(user: AuthUser, tenantId: string, input: SetLimits) {
     const tenant = await this.db.tenant.findUnique({ where: { id: tenantId }, select: { id: true } });
     if (!tenant) throw new NotFoundException('Provider not found');
+    await this.write(tenantId, input, user.id);
+    return this.get(user, tenantId);
+  }
+
+  /** Writes the limits of one provider (atomically, just this key) and records who did it. */
+  async write(tenantId: string, input: SetLimits, actor: string) {
     await this.db.$transaction(async (tx) => {
       await tx.$executeRaw`UPDATE "Tenant" SET settings = jsonb_set(coalesce(settings, '{}'::jsonb), '{limits}', ${JSON.stringify(input)}::jsonb) WHERE id = ${tenantId}::uuid`;
-      await this.audit.record({ tenantId, actor: user.id, action: 'tenant.limits', entity: 'Tenant', entityId: tenantId, meta: { to: input } }, tx);
+      await this.audit.record({ tenantId, actor, action: 'tenant.limits', entity: 'Tenant', entityId: tenantId, meta: { to: input } }, tx);
     });
-    return this.get(user, tenantId);
   }
 }
 

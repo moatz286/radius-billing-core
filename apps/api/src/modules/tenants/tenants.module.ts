@@ -8,5 +8,6 @@ import { TenantsService } from './tenants.service.js';
   imports: [DatabaseModule, AuthModule],
   controllers: [TenantsController],
   providers: [TenantsService],
+  exports: [TenantsService],
 })
 export class TenantsModule {}

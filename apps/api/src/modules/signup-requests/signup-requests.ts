@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Injectable, NotFoundException, Param, Patch, Post, Query, HttpException } from '@nestjs/common';
+import { Body, ConflictException, Controller, Get, HttpCode, Injectable, NotFoundException, Param, Patch, Post, Query, HttpException } from '@nestjs/common';
 import { CurrentUser, Public } from '@nestjs/authentication';
 import { Can } from '@nestjs/authorization';
 import { Throttle } from '@nestjs/throttler';
@@ -7,6 +7,9 @@ import { DatabaseService, type SignupRequest } from '@app/database';
 import { AccessPolicy } from '../../common/access.policy.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { AuditService } from '../audit/audit.service.js';
+import { TenantLimitsService } from '../tenant-limits/tenant-limits.js';
+import { TenantsService } from '../tenants/tenants.service.js';
+import { PLATFORM_TIERS } from './platform-tiers.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 export const signupSchema = z.object({
@@ -21,6 +24,21 @@ export const signupSchema = z.object({
   website: z.string().max(200).optional(),
 });
 export type Signup = z.infer<typeof signupSchema>;
+
+export const registerSchema = z.object({
+  companyName: text(120),
+  contactName: text(120),
+  email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
+  phone: z.string().trim().regex(/^\+?[0-9 ()-]{7,20}$/, 'A phone number'),
+  password: z.string().min(12, 'Use at least 12 characters').max(1024),
+  tier: z.string().trim().refine((v) => v in PLATFORM_TIERS, 'Choose a package'),
+  desiredSlug: signupSchema.shape.desiredSlug,
+  website: z.string().max(200).optional(),
+});
+export type Register = z.infer<typeof registerSchema>;
+
+const slugBase = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30);
+const suffix = () => Math.random().toString(36).slice(2, 8);
 
 export const listSignupsSchema = z.object({ status: z.enum(['NEW', 'CONTACTED', 'APPROVED', 'REJECTED']).optional() });
 export const updateSignupSchema = z
@@ -39,7 +57,37 @@ export class SignupRequestsService {
   constructor(
     private readonly db: DatabaseService,
     private readonly audit: AuditService,
+    private readonly tenants: TenantsService,
+    private readonly limits: TenantLimitsService,
   ) {}
+
+  /**
+   * Self-service: creates the provider with its first administrator and the package's limits at once, and keeps the
+   * request on file (as approved) so a super admin sees who signed up. Payment is not taken here.
+   */
+  async register(input: Register) {
+    if (input.website) return { slug: 'pending', email: input.email }; // a bot: look as if it worked, create nothing
+    const recent = await this.db.signupRequest.count({ where: { email: input.email, createdAt: { gt: new Date(Date.now() - DAY) } } });
+    if (recent >= 3) throw new HttpException('Too many attempts. Try again later.', 429);
+    const base = input.desiredSlug ?? (slugBase(input.companyName).length >= 3 ? slugBase(input.companyName) : 'net');
+    const actor = { id: 'signup' } as AuthUser;
+    let tenant: { id: string; slug: string } | null = null;
+    for (let i = 0; i < 4 && !tenant; i++) {
+      const slug = i === 0 && input.desiredSlug ? base : i === 0 && slugBase(input.companyName).length >= 3 ? base : `${base}-${suffix()}`;
+      try {
+        tenant = await this.tenants.create(actor, { slug, name: input.companyName, currency: 'SDG', admin: { email: input.email, password: input.password } });
+      } catch (e) {
+        const taken = e instanceof ConflictException && /taken/.test(e.message);
+        if (!taken || input.desiredSlug) throw e; // a chosen address that is taken is the customer's to change
+      }
+    }
+    if (!tenant) throw new ConflictException('Could not find a free address. Try again.');
+    await this.limits.write(tenant.id, PLATFORM_TIERS[input.tier]!, 'signup');
+    await this.db.signupRequest.create({
+      data: { companyName: input.companyName, contactName: input.contactName, email: input.email, phone: input.phone, tier: input.tier, desiredSlug: tenant.slug, status: 'APPROVED', note: 'Self-service sign-up: provider created automatically.' },
+    });
+    return { slug: tenant.slug, email: input.email };
+  }
 
   async submit(input: Signup) {
     // A bot filled the hidden field: answer as if it worked, store nothing.
@@ -77,6 +125,15 @@ export class SignupRequestsController {
   @Post('signup-requests')
   submit(@Body({ schema: signupSchema }) body: Signup) {
     return this.signups.submit(body);
+  }
+
+  /** Public: a company creates its own provider account with the package it chose. Strictly throttled. */
+  @Public()
+  @Throttle({ default: { limit: 3, ttl: 60_000 } })
+  @HttpCode(201)
+  @Post('signup')
+  register(@Body({ schema: registerSchema }) body: Register) {
+    return this.signups.register(body);
   }
 
   @Can(AccessPolicy, 'superAdmin')

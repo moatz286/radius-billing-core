@@ -49,4 +49,42 @@ describe.skipIf(!TEST_DB_URL)('provider sign-up requests', () => {
     expect((await t.call('GET', '/signup-requests?status=NEW', { token: superAdmin.token })).body.map((r: any) => r.id)).not.toContain(id);
     expect((await t.call('PATCH', `/signup-requests/${id}`, { token: admin.token, body: { status: 'APPROVED' } })).status).toBe(403);
   });
+
+  describe('self-service sign-up', () => {
+    const reg = (body: Record<string, unknown> = {}) =>
+      t.call('POST', '/signup', { body: { companyName: 'Blue Net', contactName: 'Omar', email: `omar${++n}@example.com`, phone: '+249911111111', password: 'a-long-password-1', tier: 'P100', ...body } });
+
+    it('creates the provider, its administrator and the package limits at once', async () => {
+      const email = `owner${++n}@example.com`;
+      const res = await reg({ email, desiredSlug: 'blue-net' });
+      expect(res.status).toBe(201);
+      expect(res.body).toMatchObject({ slug: 'blue-net', email });
+      const login = await t.call('POST', '/auth/login', { body: { email, password: 'a-long-password-1' } });
+      expect(login.status).toBe(200);
+      const me = await t.call('GET', '/limits', { token: login.body.accessToken });
+      expect(me.body.limits).toEqual({ subscribers: 110, servers: 1, cardsPerMonth: 5500 });
+      expect((await t.call('GET', '/portal/blue-net')).status).toBe(200);
+      const list = (await t.call('GET', '/signup-requests?status=APPROVED', { token: superAdmin.token })).body;
+      expect(list.some((r: any) => r.email === email)).toBe(true);
+    });
+
+    it('gives a free address when none is asked for, and refuses a taken address, a used email and a weak password', async () => {
+      const a = await reg({ companyName: 'Same Name' });
+      const b = await reg({ companyName: 'Same Name' });
+      expect([a.status, b.status]).toEqual([201, 201]);
+      expect(a.body.slug).not.toBe(b.body.slug);
+      expect((await reg({ desiredSlug: 'blue-net' })).status).toBe(409);
+      const email = `dup${++n}@example.com`;
+      expect((await reg({ email })).status).toBe(201);
+      expect((await reg({ email })).status).toBe(409);
+      expect((await reg({ password: 'short' })).status).toBe(400);
+      expect((await reg({ tier: 'NOPE' })).status).toBe(400);
+    });
+
+    it('creates nothing for a bot', async () => {
+      const before = await t.db.tenant.count();
+      expect((await reg({ website: 'http://spam' })).status).toBe(201);
+      expect(await t.db.tenant.count()).toBe(before);
+    });
+  });
 });
