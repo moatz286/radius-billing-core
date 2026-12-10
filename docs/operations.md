@@ -141,3 +141,16 @@ The platform owner posts notices (maintenance, what is new) that every signed-in
 - `GET /notices` (any signed-in user): the notices showing now, newest first: `[{ id, title, body, startsAt, endsAt, isActive, live, createdAt }]`.
 - Owner only: `GET /platform/notices` (all, with `live`), `POST /platform/notices` `{ title (≤120), body (≤1500), startsAt?, endsAt?, isActive? }`,
   `PATCH /platform/notices/:id`, `DELETE /platform/notices/:id`. Audited as `notice.*`. Migration `20261227000000_platform_notices`.
+
+## Working as a provider (owner impersonation)
+
+`POST /tenants/:id/impersonate` (platform owner, for providers they may act on) `{ reason (5 to 300 characters), userId?, allowChanges? }` opens a session as the provider's main
+administrator, or as the staff member or reseller `userId`. The reply has the same shape as a sign-in (`accessToken`, `expiresAt`, `user`) plus `readOnly`.
+
+- **Read-only unless `allowChanges: true`.** In a read-only session every request that is not GET, HEAD or OPTIONS is 403 `IMPERSONATION_READ_ONLY` (sign-out is the one exception).
+- **30 minutes, not renewable.** It also ends at sign-out, and the moment the owner is deactivated or loses the provider.
+- Even with changes allowed, `auth/change-password`, `users` and `staff-roles` stay closed (403, `IMPERSONATION_BLOCKED` or the route's own refusal). Owner-only routes stay closed too, because the session has the target's role.
+- You cannot start one from inside another, nor work as a super admin or as a user of another provider.
+- `GET /auth/me` returns `impersonatedBy` (the owner's id) and `readOnly` for such a session, so a screen can show a banner.
+- **Audit, in the provider's own activity log:** `impersonation.start` (actor = the owner, with the reason, the account and whether it is read-only), `impersonation.action` for each
+  change made (method and path), and `impersonation.end` at sign-out.

@@ -14,6 +14,10 @@ export interface AuthUser {
   permissions: string[] | null;
   /** For a super admin: the providers they may act on (the ones they created and those that signed up alone). Not set for the rest. */
   tenantIds?: string[];
+  /** Set when the platform owner is working as this user: the owner's id. */
+  impersonatedBy?: string;
+  /** While impersonating: nothing may be changed. */
+  readOnly?: boolean;
 }
 
 declare module '@nestjs/authentication' {
