@@ -3,6 +3,8 @@ import { CurrentUser } from '@nestjs/authentication';
 import { Public } from '@nestjs/authentication';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
+import { SecretBox } from '@app/crypto';
+import { notifyTelegram } from '@app/messaging';
 import { DatabaseModule, DatabaseService, type Prisma, type SupportMessage, type SupportTicket } from '@app/database';
 import { ErrorCode, conflict } from '../../common/api-error.js';
 import { pageOf, pageSchema } from '../../common/pagination.js';
@@ -50,6 +52,12 @@ export class SupportService {
       if (open >= MAX_OPEN_TICKETS) throw conflict(ErrorCode.TOO_MANY_OPEN_TICKETS, `You already have ${MAX_OPEN_TICKETS} open tickets; wait for an answer or close one`);
       const t = await tx.supportTicket.create({ data: { tenantId: sub.tenantId, subscriberId: sub.id, subject: input.subject, messages: { create: { author: 'SUBSCRIBER', body: input.body } } } });
       return presentTicket(t);
+    }).then(async (t) => {
+      const who = await this.db.subscriber.findUnique({ where: { id: sub.id }, select: { fullName: true, username: true } });
+      const key = process.env.SECRET_ENCRYPTION_KEY;
+      // Best effort: Telegram being down never fails the ticket.
+      void notifyTelegram(this.db, sub.tenantId, 'ticket', `New support ticket: ${t.subject}\n${who?.fullName ?? ''} (${who?.username ?? ''})`, { box: key ? new SecretBox(key) : null });
+      return t;
     });
   }
 

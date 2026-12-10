@@ -27,3 +27,15 @@ Another customer's ticket is 404.
 | `GET /faq`, `POST /faq`, `PATCH /faq/:id`, `DELETE /faq/:id` | `{ question (≤300), answer (≤3000), sortOrder, isActive }` |
 
 Status: `OPEN` (waiting for staff), `ANSWERED` (waiting for the customer), `CLOSED`. Replies, closing, reopening and FAQ changes are in the activity log (`ticket.*`, `faq.*`).
+
+## Telegram alerts for the provider's staff
+
+A provider can have a Telegram bot tell a chat when a customer opens a ticket or a payment receipt is waiting for review.
+
+- `GET /settings/telegram` (`messaging.manage`): `{ enabled, ready, tokenSet, chatId, events: { ticket, receipt } }`. The token is never returned.
+- `PATCH /settings/telegram` (platform owner, send only what changes): `{ enabled?, botToken?, chatId?, events? }`. `botToken` is the token from @BotFather
+  (`null` removes it); `chatId` is the chat number (groups are negative) or `@channelname`. Switching on needs both (400 otherwise). The token is stored encrypted
+  and needs `SECRET_ENCRYPTION_KEY`.
+- `POST /settings/telegram/test` `{ tenantId? }` (platform owner): sends one message now; the reply is `{ ok, error }` with Telegram's reason when it fails.
+
+Alerts are best effort: a failing Telegram never fails the ticket or the payment, and nothing is retried. Messages go only to `api.telegram.org`.

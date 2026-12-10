@@ -11,6 +11,8 @@ import {
   PayloadTooLargeException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
+import { SecretBox } from '@app/crypto';
+import { notifyTelegram } from '@app/messaging';
 import type { BlobStore } from '@app/archive';
 import { DatabaseService, Prisma } from '@app/database';
 import {
@@ -251,6 +253,10 @@ export class PaymentsApiService {
     }
 
     const outcome = await this.payments.tryAutoSettle(receiptId);
+    if (outcome.outcome !== 'settled') {
+      const key = process.env.SECRET_ENCRYPTION_KEY;
+      void notifyTelegram(this.db, ref.tenantId, 'receipt', 'A payment receipt is waiting for your review.', { box: key ? new SecretBox(key) : null });
+    }
     return { receiptId, status: outcome.outcome === 'settled' ? 'PAID' : 'AWAITING_REVIEW' };
   }
 

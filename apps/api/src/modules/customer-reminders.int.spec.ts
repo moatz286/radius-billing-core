@@ -231,4 +231,22 @@ describe.skipIf(!TEST_DB_URL)('customer reminders', () => {
       expect((await patch({ cardTemplate: null })).body.cardTemplate).toBeNull();
     });
   });
+
+  describe('telegram settings', () => {
+    const tg = (body: Record<string, unknown>, token = owner.token) => t.call('PATCH', '/settings/telegram', { token, body: { tenantId: tenant.id, ...body } });
+    it('is set by the owner, read by the admin, and never shows the token', async () => {
+      expect((await t.call('GET', '/settings/telegram', { token: admin.token })).body).toMatchObject({ enabled: false, ready: false, tokenSet: false });
+      expect((await tg({ enabled: true })).status).toBe(400);
+      expect((await tg({ botToken: 'nonsense' })).status).toBe(400);
+      expect((await tg({ chatId: 'bad chat' })).status).toBe(400);
+      expect((await tg({ chatId: '-100123' }, admin.token)).status).toBe(403);
+      const ok = await tg({ botToken: '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0', chatId: '-100123', enabled: true, events: { receipt: false } });
+      expect(ok.status).toBe(200);
+      expect(ok.body).toMatchObject({ enabled: true, ready: true, tokenSet: true, chatId: '-100123', events: { ticket: true, receipt: false } });
+      expect(JSON.stringify(ok.body)).not.toContain('AAHdq');
+      expect(JSON.stringify((await t.db.tenant.findUniqueOrThrow({ where: { id: tenant.id } })).settings)).not.toContain('AAHdq');
+      expect((await tg({ botToken: null, enabled: false })).body).toMatchObject({ ready: false, tokenSet: false });
+    });
+  });
 });
+

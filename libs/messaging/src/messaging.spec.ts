@@ -4,6 +4,7 @@ import { createProvider, twilioProvider, webhookProvider } from './providers.js'
 import { normalisePhone } from './phone.js';
 import { DEFAULT_REMINDERS, providerReady, readReminders } from './settings.js';
 import { khartoumDay, renderTemplate } from './templates.js';
+import { notifyTelegram, readTelegram, sendTelegram, telegramReady } from './telegram.js';
 
 describe('normalisePhone', () => {
   it('turns the usual ways of writing a number into +<country><digits>', () => {
@@ -78,5 +79,45 @@ describe('providers', () => {
     expect(((f.mock.calls[0] as unknown as [string, RequestInit])[1].headers as Record<string, string>).authorization).toBe('Bearer hush');
     expect(() => createProvider(s, null)).toThrow('encryption key is not configured');
     expect(() => createProvider(s, new SecretBox(Buffer.alloc(32, 1).toString('base64')))).toThrow('enter it again');
+  });
+});
+
+describe('telegram', () => {
+  const box = new SecretBox(Buffer.alloc(32, 7).toString('base64'));
+  const token = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0';
+  const tenantWith = (telegram: unknown) => ({ tenant: { findUnique: vi.fn(async () => ({ settings: { telegram } })) } }) as never;
+  const ready = { enabled: true, botTokenEnc: box.encrypt(token), chatId: '-1001234567', events: { ticket: true, receipt: false } };
+
+  it('reads settings defensively', () => {
+    expect(readTelegram(null)).toMatchObject({ enabled: false, botTokenEnc: null, chatId: null, events: { ticket: true, receipt: true } });
+    expect(readTelegram({ telegram: { chatId: 'not a chat', enabled: 'yes' } })).toMatchObject({ enabled: false, chatId: null });
+    expect(telegramReady(readTelegram({ telegram: ready }))).toBe(true);
+  });
+
+  it('posts to the Bot API at its fixed address', async () => {
+    const f = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
+    await sendTelegram(token, '-1001234567', 'hello', f as never);
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`);
+    expect(JSON.parse(init.body as string)).toMatchObject({ chat_id: '-1001234567', text: 'hello' });
+  });
+
+  it('a refusal gives Telegram\'s reason and never the token', async () => {
+    const f = vi.fn(async () => new Response('{"ok":false,"description":"Bad Request: chat not found"}', { status: 400 }));
+    await expect(sendTelegram(token, '1', 'x', f as never)).rejects.toThrow('Telegram answered 400: Bad Request: chat not found');
+    const down = vi.fn(async () => { throw new Error(`connect failed for bot${token}`); });
+    await expect(sendTelegram(token, '1', 'x', down as never)).rejects.toThrow(/\*\*\*/);
+    await sendTelegram(token, '1', 'x', down as never).catch((e: Error) => expect(e.message).not.toContain(token));
+  });
+
+  it('notifies only when switched on, ready and the event is chosen, and never throws', async () => {
+    const f = vi.fn(async () => new Response('{}', { status: 200 }));
+    expect(await notifyTelegram(tenantWith(ready), 't1', 'ticket', 'new', { box, fetchImpl: f as never })).toBe(true);
+    expect(await notifyTelegram(tenantWith(ready), 't1', 'receipt', 'new', { box, fetchImpl: f as never })).toBe(false);
+    expect(await notifyTelegram(tenantWith({ ...ready, enabled: false }), 't1', 'ticket', 'new', { box, fetchImpl: f as never })).toBe(false);
+    expect(f).toHaveBeenCalledTimes(1);
+    const broken = vi.fn(async () => new Response('no', { status: 500 }));
+    expect(await notifyTelegram(tenantWith(ready), 't1', 'ticket', 'new', { box, fetchImpl: broken as never })).toBe(false);
+    expect(await notifyTelegram(tenantWith(ready), 't1', 'ticket', 'new', { box: null, fetchImpl: f as never })).toBe(false);
   });
 });

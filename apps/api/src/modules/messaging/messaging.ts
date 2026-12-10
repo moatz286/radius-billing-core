@@ -4,6 +4,7 @@ import { isIP } from 'node:net';
 import { z } from 'zod';
 import { CryptoService, SecretBox } from '@app/crypto';
 import { DatabaseService, type Prisma } from '@app/database';
+import { CHAT_ID, TELEGRAM_EVENTS, openToken, readTelegram, sendTelegram, telegramReady, type TelegramSettings } from '@app/messaging';
 import { CARD_PLACEHOLDERS, DEFAULT_CARD_TEMPLATE, DEFAULT_TEMPLATES, TEMPLATE_KINDS, TEMPLATE_PLACEHOLDERS, deliverNow, normalisePhone, providerReady, readReminders, renderCard, sendTestMessage, type ReminderSettings } from '@app/messaging';
 import { resellerScope, tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { Staff } from '../../common/staff.decorator.js';
@@ -236,6 +237,39 @@ export class MessagingService {
     return presentMessage(done);
   }
 
+  async getTelegram(user: AuthUser, tenantId?: string) {
+    return presentTelegram(readTelegram((await this.db.tenant.findUniqueOrThrow({ where: { id: tenantScope(user, tenantId) }, select: { settings: true } })).settings));
+  }
+
+  async patchTelegram(user: AuthUser, input: PatchTelegram) {
+    const id = tenantScope(user, input.tenantId);
+    const next = structuredClone(readTelegram((await this.db.tenant.findUniqueOrThrow({ where: { id }, select: { settings: true } })).settings));
+    if (input.enabled !== undefined) next.enabled = input.enabled;
+    if (input.chatId !== undefined) next.chatId = input.chatId;
+    if (input.botToken !== undefined) next.botTokenEnc = input.botToken === null ? null : this.seal(input.botToken);
+    if (input.events) Object.assign(next.events, input.events);
+    if (next.enabled && !telegramReady(next)) throw new BadRequestException('Set the bot token and the chat before switching Telegram on');
+    await this.db.$transaction(async (tx) => {
+      await tx.$executeRaw`UPDATE "Tenant" SET settings = jsonb_set(coalesce(settings, '{}'::jsonb), '{telegram}', ${JSON.stringify(next)}::jsonb) WHERE id = ${id}::uuid`;
+      await this.audit.record({ tenantId: id, actor: user.id, action: 'tenant.telegram-settings', entity: 'Tenant', entityId: id, meta: { changed: Object.keys(input).filter((k) => k !== 'tenantId'), enabled: next.enabled } }, tx);
+    });
+    return presentTelegram(next);
+  }
+
+  /** Sends one message to the chat now, whatever the switches say, so the bot and chat can be checked. */
+  async testTelegram(user: AuthUser, tenantId?: string) {
+    const id = tenantScope(user, tenantId);
+    const s = readTelegram((await this.db.tenant.findUniqueOrThrow({ where: { id }, select: { settings: true } })).settings);
+    if (!telegramReady(s)) throw new BadRequestException('Set the bot token and the chat first');
+    const key = process.env.SECRET_ENCRYPTION_KEY;
+    try {
+      await sendTelegram(openToken(s, key ? new SecretBox(key) : null), s.chatId!, 'Test message from your billing system');
+      return { ok: true, error: null };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message.slice(0, 300) };
+    }
+  }
+
   /** Puts a failed message back in the queue for another three tries. */
   async retry(user: AuthUser, id: string, tenantId?: string) {
     tenantId = tenantScope(user, tenantId);
@@ -244,6 +278,22 @@ export class MessagingService {
     return presentMessage(await this.db.messageLog.findUniqueOrThrow({ where: { id } }));
   }
 }
+
+export const patchTelegramSchema = z
+  .object({
+    tenantId: z.uuid().optional(),
+    enabled: z.boolean(),
+    /** The bot's token from @BotFather. null removes it. */
+    botToken: z.string().trim().regex(/^\d{5,15}:[A-Za-z0-9_-]{20,80}$/, 'Not a bot token').nullable(),
+    chatId: z.string().trim().regex(CHAT_ID, 'Use the chat number, or @channelname').nullable(),
+    events: z.object({ ticket: z.boolean(), receipt: z.boolean() }).partial(),
+  })
+  .partial()
+  .refine((v) => Object.keys(v).filter((k) => k !== 'tenantId').length > 0, 'Nothing to update');
+export type PatchTelegram = z.infer<typeof patchTelegramSchema>;
+
+/** The token is never returned, only whether it is set. */
+const presentTelegram = (s: TelegramSettings) => ({ enabled: s.enabled, ready: telegramReady(s), tokenSet: !!s.botTokenEnc, chatId: s.chatId, events: s.events, eventNames: TELEGRAM_EVENTS });
 
 @Controller()
 export class MessagingController {
@@ -288,5 +338,24 @@ export class MessagingController {
   @HttpCode(200)
   retry(@CurrentUser() user: AuthUser, @Param('id') id: string, @Query({ schema: tenantQuery }) q: z.infer<typeof tenantQuery>) {
     return this.messaging.retry(user, id, q.tenantId);
+  }
+
+  @Staff('messaging.manage')
+  @Get('settings/telegram')
+  getTelegram(@CurrentUser() user: AuthUser, @Query({ schema: tenantQuery }) q: z.infer<typeof tenantQuery>) {
+    return this.messaging.getTelegram(user, q.tenantId);
+  }
+
+  @Owner()
+  @Patch('settings/telegram')
+  patchTelegram(@CurrentUser() user: AuthUser, @Body({ schema: patchTelegramSchema }) body: PatchTelegram) {
+    return this.messaging.patchTelegram(user, body);
+  }
+
+  @Owner()
+  @Post('settings/telegram/test')
+  @HttpCode(200)
+  testTelegram(@CurrentUser() user: AuthUser, @Body({ schema: tenantQuery }) body: z.infer<typeof tenantQuery>) {
+    return this.messaging.testTelegram(user, body.tenantId);
   }
 }
