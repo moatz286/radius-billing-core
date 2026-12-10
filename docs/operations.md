@@ -116,3 +116,12 @@ To switch it on for a deployment:
    `/ip firewall filter add chain=input protocol=tcp dst-port=8291 src-address=<hub tunnel ip> action=accept place-before=0`
    and `/ip service set winbox disabled=no`.
 Anyone who reaches the port still needs the router's own login: keep strong router passwords.
+
+## Search
+
+`GET /search?q=&limit=` (any signed-in user; `q` 2 to 60 characters, `limit` per kind 1 to 20, default 6; 60 a minute). One box over everything the caller may already see:
+`{ subscribers: [{ id, username, fullName, phone, status }], vouchers: [{ code, status, planName }], resellers: [{ id, name, phone }], tickets: [{ id, subject, status }] }`.
+
+- Subscribers match on part of the login or name, or on the phone written any way (`0912345678`, `+249 91 234 5678`, `00249…`). Deleted ones are left out.
+- Cards match on the start of the code (dashes and case ignored, 3 characters or more); deleted cards are left out.
+- A reseller sees only their own subscribers and cards, and no resellers or tickets. Tickets need `support.manage`. A super admin passes `tenantId`.

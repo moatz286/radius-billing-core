@@ -36,6 +36,7 @@ import { VouchersModule } from './modules/vouchers/vouchers.module.js';
 import { ExpensesModule } from './modules/expenses/expenses.js';
 import { HotspotModule } from './modules/hotspot/hotspot.js';
 
+import { SearchModule } from './modules/search/search.js';
 import { StorefrontModule } from './modules/storefront/storefront.js';
 import { SupportModule } from './modules/support/support.js';
 import { WalletModule } from './modules/wallet/wallet.module.js';
@@ -97,6 +98,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     HotspotModule,
     StorefrontModule,
     SupportModule,
+    SearchModule,
   ],
   controllers: [AppController, HealthController],
   providers: [AppService, AccessPolicy],
