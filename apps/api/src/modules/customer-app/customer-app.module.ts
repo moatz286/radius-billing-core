@@ -4,5 +4,5 @@ import { SubscribersModule } from '../subscribers/subscribers.module.js';
 import { CustomerAppController, CustomerAppService } from './customer-app.js';
 import { CustomerAppSettingsController, CustomerAppSettingsService } from './customer-app.settings.js';
 
-@Module({ imports: [DatabaseModule, SubscribersModule], controllers: [CustomerAppController, CustomerAppSettingsController], providers: [CustomerAppService, CustomerAppSettingsService] })
+@Module({ imports: [DatabaseModule, SubscribersModule], controllers: [CustomerAppController, CustomerAppSettingsController], providers: [CustomerAppService, CustomerAppSettingsService], exports: [CustomerAppService] })
 export class CustomerAppModule {}

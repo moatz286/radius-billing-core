@@ -24,6 +24,7 @@ export const PERMISSIONS = {
   'expenses.manage': 'Record, edit and delete the provider\'s expenses',
   'audit.view': 'The activity log: who changed what',
   'hotspot.manage': 'Hotspot login-page announcements',
+  'support.manage': 'Answer customers\' support tickets and keep the FAQ',
 } as const;
 
 export type Permission = keyof typeof PERMISSIONS;

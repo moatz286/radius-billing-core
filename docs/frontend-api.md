@@ -13,7 +13,7 @@ bodies, generated from the Zod schemas) and `/docs` is an interactive page. Use 
 (for example `npx openapi-typescript <base>/docs-json -o api.d.ts`). Response bodies are not described in it:
 those are in this guide and the other files in `docs/`.
 
-Customer reminders (settings, gateway test and the send log) are in `docs/reminders.md`. Expenses and the financial report, card history and deletion, the activity log, temporary extensions, the hotspot login page, the public store and widget, the web POS catalog, and device and VPN monitoring with remote Winbox are in `docs/operations.md`.
+Customer reminders (settings, gateway test and the send log) are in `docs/reminders.md`. Expenses and the financial report, card history and deletion, the activity log, temporary extensions, the hotspot login page, the public store and widget, the web POS catalog, and device and VPN monitoring with remote Winbox are in `docs/operations.md`. Support tickets and the FAQ are in `docs/support.md`.
 
 ## Errors
 
