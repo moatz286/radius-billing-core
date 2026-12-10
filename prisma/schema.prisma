@@ -1043,3 +1043,17 @@ model Faq {
 
   @@index([tenantId, isActive, sortOrder])
 }
+
+/// A notice the platform owner shows every provider's staff (maintenance, what is new).
+model PlatformNotice {
+  id        String    @id @default(uuid()) @db.Uuid
+  title     String
+  body      String
+  startsAt  DateTime?
+  endsAt    DateTime?
+  isActive  Boolean   @default(true)
+  createdBy String?   @db.Uuid
+  createdAt DateTime  @default(now())
+
+  @@index([isActive, endsAt])
+}

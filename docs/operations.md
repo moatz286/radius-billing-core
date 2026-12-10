@@ -133,3 +133,11 @@ so those cards keep working. Codes are trimmed and upper-cased; each must be 4 t
 with `reason` `invalid`, `duplicate` (listed twice) or `exists` (already a card, a subscriber's login or a RADIUS login, in any provider). The rest become one
 READY batch of UNUSED cards on the plan, counted against the provider's cards-per-month limit. Nothing is imported (and `id` is null) when every code clashes.
 Audited as `voucher-batch.import`.
+
+## Platform notices
+
+The platform owner posts notices (maintenance, what is new) that every signed-in user sees while they are live.
+
+- `GET /notices` (any signed-in user): the notices showing now, newest first: `[{ id, title, body, startsAt, endsAt, isActive, live, createdAt }]`.
+- Owner only: `GET /platform/notices` (all, with `live`), `POST /platform/notices` `{ title (≤120), body (≤1500), startsAt?, endsAt?, isActive? }`,
+  `PATCH /platform/notices/:id`, `DELETE /platform/notices/:id`. Audited as `notice.*`. Migration `20261227000000_platform_notices`.
