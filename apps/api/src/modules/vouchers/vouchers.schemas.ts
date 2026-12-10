@@ -15,6 +15,17 @@ export const createBatchSchema = z.object({
 });
 export type CreateBatch = z.infer<typeof createBatchSchema>;
 
+/** Cards that already exist somewhere else (another billing system): their codes are kept, so printed cards keep working. */
+export const importBatchSchema = z.object({
+  tenantId: z.uuid().optional(),
+  planId: z.uuid(),
+  codes: z.array(z.string().trim().max(64)).min(1).max(2000),
+  resellerId: z.uuid().optional(),
+  outletId: z.uuid().optional(),
+  layout: z.enum(['A4', 'T58', 'T80']).default('A4'),
+});
+export type ImportBatch = z.infer<typeof importBatchSchema>;
+
 export const listVouchersSchema = pageSchema.extend({
   tenantId: z.uuid().optional(),
   status: z.enum(['UNUSED', 'ACTIVE', 'EXPIRED', 'DEPLETED', 'DISABLED', 'REFUNDED']).optional(),

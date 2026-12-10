@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService, type Prisma, type Voucher } from '@app/database';
-import { blockVouchers, createVoucherBatch, deprovisionVouchers, enqueueDisconnects, unblockVouchers } from '@app/radius';
+import { blockVouchers, createVoucherBatch, provisionVouchers, deprovisionVouchers, enqueueDisconnects, unblockVouchers } from '@app/radius';
 import { pageOf } from '../../common/pagination.js';
 import { resellerScope, tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -8,7 +8,7 @@ import type { AuthUser } from '../auth/auth-user.js';
 import { PlansService } from '../plans/plans.service.js';
 import { CSV_BOM, csvRow } from '../../common/csv.js';
 import { formatKhartoum } from '../../common/khartoum.js';
-import type { CreateBatch, DeleteVouchers, ExportVouchers, ListVouchers } from './vouchers.schemas.js';
+import type { CreateBatch, DeleteVouchers, ImportBatch, ExportVouchers, ListVouchers } from './vouchers.schemas.js';
 import { TenantLimitsService } from '../tenant-limits/tenant-limits.js';
 
 const EXPORT_PAGE = 1000;
@@ -93,6 +93,54 @@ export class VouchersService {
         tx,
       );
       return { id: ready.id, planId: ready.planId, resellerId: ready.resellerId, quantity: ready.quantity, outletId: ready.outletId, layout: ready.layout, status: ready.status, codes };
+    });
+  }
+
+  /**
+   * Brings in cards made elsewhere, keeping their codes. A code that is not 4 to 32 letters or digits, is listed twice, or is already
+   * a card or a subscriber's login is skipped with its reason; the rest become one READY batch of UNUSED cards.
+   */
+  async importBatch(user: AuthUser, input: ImportBatch) {
+    if (user.role === 'RESELLER') throw new BadRequestException('Resellers cannot import cards');
+    const tenantId = tenantScope(user, input.tenantId);
+    const plan = await this.plans.find({ ...user, role: user.role }, input.planId);
+    if (plan.tenantId !== tenantId) throw new NotFoundException('Plan not found');
+    if (!plan.isActive) throw new BadRequestException('This plan is not active');
+    if (input.resellerId && !(await this.db.reseller.findFirst({ where: { id: input.resellerId, tenantId, isActive: true } }))) throw new NotFoundException('Reseller not found');
+    if (input.outletId && !(await this.db.outlet.findFirst({ where: { id: input.outletId, tenantId, isActive: true, resellerId: input.resellerId ?? null }, select: { id: true } }))) throw new NotFoundException('Outlet not found');
+
+    const skipped: { code: string; reason: 'invalid' | 'duplicate' | 'exists' }[] = [];
+    const seen = new Set<string>();
+    const wanted: string[] = [];
+    for (const raw of input.codes) {
+      const code = raw.toUpperCase();
+      if (!/^[A-Z0-9]{4,32}$/.test(code)) skipped.push({ code: raw, reason: 'invalid' });
+      else if (seen.has(code)) skipped.push({ code, reason: 'duplicate' });
+      else {
+        seen.add(code);
+        wanted.push(code);
+      }
+    }
+    const lower = wanted.map((c) => c.toLowerCase());
+    const [cards, subs, logins] = await Promise.all([
+      this.db.voucher.findMany({ where: { username: { in: wanted } }, select: { username: true } }),
+      this.db.subscriber.findMany({ where: { username: { in: lower } }, select: { username: true } }),
+      this.db.radcheck.findMany({ where: { username: { in: [...wanted, ...lower] } }, select: { username: true } }),
+    ]);
+    const taken = new Set([...cards, ...subs, ...logins].map((r) => r.username.toUpperCase()));
+    const fresh = wanted.filter((c) => {
+      if (taken.has(c)) skipped.push({ code: c, reason: 'exists' });
+      return !taken.has(c);
+    });
+    if (fresh.length === 0) return { id: null, imported: 0, skipped };
+    await this.limits.assertRoom(tenantId, 'cardsPerMonth', fresh.length);
+
+    return this.db.$transaction(async (tx) => {
+      const batch = await tx.voucherBatch.create({ data: { tenantId, resellerId: input.resellerId ?? null, outletId: input.outletId ?? null, planId: plan.id, quantity: fresh.length, layout: input.layout, status: 'READY', createdBy: user.id } });
+      await tx.voucher.createMany({ data: fresh.map((username) => ({ tenantId, planId: plan.id, batchId: batch.id, resellerId: input.resellerId ?? null, username })) });
+      await provisionVouchers(tx, fresh, plan.radiusGroup);
+      await this.audit.record({ tenantId, actor: user.id, action: 'voucher-batch.import', entity: 'VoucherBatch', entityId: batch.id, meta: { imported: fresh.length, skipped: skipped.length, planId: plan.id } }, tx);
+      return { id: batch.id, imported: fresh.length, skipped };
     });
   }
 

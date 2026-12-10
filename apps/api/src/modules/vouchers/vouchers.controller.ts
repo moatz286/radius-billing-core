@@ -7,7 +7,7 @@ import type { Response } from 'express';
 import { AccessPolicy } from '../../common/access.policy.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { khartoumToday } from '../../common/khartoum.js';
-import { codeSchema, createBatchSchema, deleteVouchersSchema, exportVouchersSchema, listVouchersSchema, type CreateBatch, type DeleteVouchers, type ExportVouchers, type ListVouchers } from './vouchers.schemas.js';
+import { codeSchema, createBatchSchema, deleteVouchersSchema, exportVouchersSchema, importBatchSchema, listVouchersSchema, type CreateBatch, type DeleteVouchers, type ExportVouchers, type ImportBatch, type ListVouchers } from './vouchers.schemas.js';
 import { VouchersService } from './vouchers.service.js';
 import { Staff } from '../../common/staff.decorator.js';
 
@@ -19,6 +19,13 @@ export class VouchersController {
   @Post('voucher-batches')
   createBatch(@CurrentUser() user: AuthUser, @Body({ schema: createBatchSchema }) body: CreateBatch) {
     return this.vouchers.createBatch(user, body);
+  }
+
+  /** Imports cards made in another system, keeping their codes. Codes that clash are skipped and listed with the reason. */
+  @Staff('vouchers.manage')
+  @Post('voucher-batches/import')
+  importBatch(@CurrentUser() user: AuthUser, @Body({ schema: importBatchSchema }) body: ImportBatch) {
+    return this.vouchers.importBatch(user, body);
   }
 
   @Can(AccessPolicy, 'seller')

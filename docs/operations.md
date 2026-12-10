@@ -125,3 +125,11 @@ Anyone who reaches the port still needs the router's own login: keep strong rout
 - Subscribers match on part of the login or name, or on the phone written any way (`0912345678`, `+249 91 234 5678`, `00249…`). Deleted ones are left out.
 - Cards match on the start of the code (dashes and case ignored, 3 characters or more); deleted cards are left out.
 - A reseller sees only their own subscribers and cards, and no resellers or tickets. Tickets need `support.manage`. A super admin passes `tenantId`.
+
+## Importing cards from another system
+
+`POST /voucher-batches/import` (`vouchers.manage`) `{ planId, codes: [up to 2000], resellerId?, outletId?, layout? }` keeps the codes printed on cards made elsewhere,
+so those cards keep working. Codes are trimmed and upper-cased; each must be 4 to 32 letters or digits. The reply is `{ id, imported, skipped: [{ code, reason }] }`
+with `reason` `invalid`, `duplicate` (listed twice) or `exists` (already a card, a subscriber's login or a RADIUS login, in any provider). The rest become one
+READY batch of UNUSED cards on the plan, counted against the provider's cards-per-month limit. Nothing is imported (and `id` is null) when every code clashes.
+Audited as `voucher-batch.import`.
