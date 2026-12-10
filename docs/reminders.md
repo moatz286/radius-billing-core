@@ -55,3 +55,17 @@ a new reminder. Switching reminders on does not text customers whose period ende
 
 The job-worker runs it every minute (queue, then send up to 100 messages, stopping after 30 seconds). It needs `SECRET_ENCRYPTION_KEY`
 (the same value as the API) to read the stored gateway secret.
+
+## Sending a card to a customer
+
+`POST /vouchers/send` `{ "codes": ["ABCD-1234", "…"], "phone": "0912345678" }` (up to 20 cards, one message). Administrators and resellers may use it;
+a reseller can only send their own cards. It uses the gateway set up above and works **even with the reminders master switch off**
+(a person asked for it); the gateway itself must be ready (400 otherwise). Unknown or other people's cards answer 404; deleted, disabled, expired
+or used-up cards answer 400.
+
+- The message goes out immediately. The reply is the log row (`kind: "CARD"`): `SENT`, or `PENDING` with `error` when the gateway failed, in which
+  case the worker tries again after 5 and 30 minutes.
+- The text is `cardTemplate` (`PATCH /settings/reminders`, `null` = default; placeholders `{plan} {code} {provider}`; defaults and placeholders are in `GET /settings/reminders`
+  as `defaultCardTemplate` and `cardPlaceholders`). Several cards are joined by a blank line.
+- A card's code is a login, so `GET /messages` shows it hidden but for the last three characters. The audit log records `voucher.send`.
+- 30 requests a minute per user.

@@ -21,6 +21,8 @@ export const listVouchersSchema = pageSchema.extend({
   batchId: z.uuid().optional(),
   planId: z.uuid().optional(),
   resellerId: z.uuid().optional(),
+  /** A ready-made view: `sold` (handed out), `expired` (expired or used up) or `deleted` (removed by an administrator). Without one, deleted cards are left out. */
+  view: z.enum(['sold', 'expired', 'deleted']).optional(),
   /** Matches the start of the code. */
   q: z.string().trim().min(1).max(20).toUpperCase().optional(),
 });
@@ -31,3 +33,15 @@ export const codeSchema = z.string().trim().min(4).max(40).toUpperCase();
 /** The export takes the list's filters, but no paging: it sends every match. */
 export const exportVouchersSchema = listVouchersSchema.omit({ limit: true, cursor: true });
 export type ExportVouchers = z.infer<typeof exportVouchersSchema>;
+
+/** Delete named cards, or every expired or used-up one (optionally only those that ended more than `olderThanDays` days ago). */
+export const deleteVouchersSchema = z
+  .object({
+    tenantId: z.uuid().optional(),
+    codes: z.array(codeSchema).min(1).max(500).optional(),
+    expired: z.literal(true).optional(),
+    olderThanDays: z.number().int().min(0).max(3650).optional(),
+  })
+  .refine((v) => (v.codes === undefined) !== (v.expired === undefined), { path: ['codes'], message: 'Give either codes or expired' })
+  .refine((v) => v.olderThanDays === undefined || v.expired, { path: ['olderThanDays'], message: 'olderThanDays goes with expired' });
+export type DeleteVouchers = z.infer<typeof deleteVouchersSchema>;

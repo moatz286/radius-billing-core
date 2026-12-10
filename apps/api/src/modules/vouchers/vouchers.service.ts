@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService, type Prisma, type Voucher } from '@app/database';
-import { blockVouchers, createVoucherBatch, enqueueDisconnects, unblockVouchers } from '@app/radius';
+import { blockVouchers, createVoucherBatch, deprovisionVouchers, enqueueDisconnects, unblockVouchers } from '@app/radius';
 import { pageOf } from '../../common/pagination.js';
 import { resellerScope, tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -8,7 +8,7 @@ import type { AuthUser } from '../auth/auth-user.js';
 import { PlansService } from '../plans/plans.service.js';
 import { CSV_BOM, csvRow } from '../../common/csv.js';
 import { formatKhartoum } from '../../common/khartoum.js';
-import type { CreateBatch, ExportVouchers, ListVouchers } from './vouchers.schemas.js';
+import type { CreateBatch, DeleteVouchers, ExportVouchers, ListVouchers } from './vouchers.schemas.js';
 import { TenantLimitsService } from '../tenant-limits/tenant-limits.js';
 
 const EXPORT_PAGE = 1000;
@@ -29,6 +29,7 @@ export function presentVoucher(v: Voucher, names?: VoucherNames) {
     resellerId: v.resellerId,
     resellerName: v.resellerId ? (names?.resellers.get(v.resellerId) ?? null) : null,
     status: v.status,
+    deletedAt: v.deletedAt,
     soldAt: v.soldAt,
     activatedAt: v.activatedAt,
     expiresAt: v.expiresAt,
@@ -98,6 +99,10 @@ export class VouchersService {
   /** The filters the list and the export share. */
   private filtersFor(user: AuthUser, q: ExportVouchers): Prisma.VoucherWhereInput {
     const where = this.visibleTo(user, q.tenantId);
+    if (q.view === 'deleted') where.deletedAt = { not: null };
+    else where.deletedAt = null;
+    if (q.view === 'sold') where.soldAt = { not: null };
+    if (q.view === 'expired') where.status = { in: ['EXPIRED', 'DEPLETED'] };
     if (q.status) where.status = q.status;
     if (q.batchId) where.batchId = q.batchId;
     if (q.planId) where.planId = q.planId;
@@ -207,8 +212,51 @@ export class VouchersService {
     });
   }
 
+  /**
+   * Deletes cards: the login goes, the row stays (marked deleted) as the record, and the usage history is kept. Only cards that are
+   * finished (expired, used up, refunded) or never handed out (unused or disabled with no sale) can go; a live or sold card is skipped
+   * with a reason. At most 5000 per call when deleting every expired card: `more` says there are others.
+   */
+  async remove(user: AuthUser, input: DeleteVouchers) {
+    const where = this.visibleTo(user, input.tenantId);
+    where.deletedAt = null;
+    const LIMIT = 5000;
+    let rows: Voucher[];
+    let more = false;
+    const missing: string[] = [];
+    if (input.codes) {
+      const codes = [...new Set(input.codes)];
+      rows = await this.db.voucher.findMany({ where: { ...where, username: { in: codes } } });
+      const found = new Set(rows.map((r) => r.username));
+      missing.push(...codes.filter((c) => !found.has(c)));
+    } else {
+      const cutoff = input.olderThanDays === undefined ? null : new Date(Date.now() - input.olderThanDays * 86_400_000);
+      rows = await this.db.voucher.findMany({ where: { ...where, status: { in: ['EXPIRED', 'DEPLETED'] }, ...(cutoff ? { OR: [{ expiresAt: { lte: cutoff } }, { expiresAt: null }] } : {}) }, orderBy: { id: 'asc' }, take: LIMIT + 1 });
+      more = rows.length > LIMIT;
+      rows = rows.slice(0, LIMIT);
+    }
+    const finished = (v: Voucher) => v.status === 'EXPIRED' || v.status === 'DEPLETED' || v.status === 'REFUNDED';
+    const never = (v: Voucher) => (v.status === 'UNUSED' || v.status === 'DISABLED') && v.soldAt === null && v.activatedAt === null;
+    const ok = rows.filter((v) => finished(v) || never(v));
+    const skipped = [
+      ...rows.filter((v) => !ok.includes(v)).map((v) => ({ code: v.username, reason: v.status === 'ACTIVE' ? 'in use' : v.soldAt ? 'sold, not used yet' : 'cannot be deleted' })),
+      ...missing.map((code) => ({ code, reason: 'not found' })),
+    ];
+    if (ok.length > 0) {
+      await this.db.$transaction(async (tx) => {
+        const { count } = await tx.voucher.updateMany({ where: { id: { in: ok.map((v) => v.id) }, deletedAt: null }, data: { deletedAt: new Date(), deletedBy: user.id } });
+        await deprovisionVouchers(tx, ok.map((v) => v.username));
+        for (const tenantId of new Set(ok.map((v) => v.tenantId))) {
+          const mine = ok.filter((v) => v.tenantId === tenantId);
+          await this.audit.record({ tenantId, actor: user.id, action: 'voucher.delete', entity: 'Tenant', entityId: tenantId, meta: { count: mine.length, codes: mine.slice(0, 50).map((v) => v.username), mode: input.codes ? 'codes' : 'expired', updated: count } }, tx);
+        }
+      });
+    }
+    return { deleted: ok.length, skipped, more };
+  }
+
   private async findForAdmin(user: AuthUser, code: string): Promise<Voucher> {
-    const v = await this.db.voucher.findFirst({ where: { ...this.visibleTo(user), username: code } });
+    const v = await this.db.voucher.findFirst({ where: { ...this.visibleTo(user), username: code, deletedAt: null } });
     if (!v) throw new NotFoundException('Voucher not found');
     return v;
   }

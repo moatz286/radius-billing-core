@@ -202,7 +202,11 @@ export class SubscribersService {
   private async applyPeriod(tx: Prisma.TransactionClient, user: AuthUser, sub: Subscriber, plan: Plan, periods: number, tenderIn: Renew['tender'], idempotencyKey: string, fromBalance?: { allowDebt: boolean }) {
     const now = new Date();
     const previousExpiresAt = sub.expiresAt;
-    const base = sub.expiresAt && sub.expiresAt > now ? sub.expiresAt : now;
+    // A temporary extension is not paid time: the new period counts from the real end of the paid one, and the extension is settled.
+    const open = await tx.subscriberExtension.findFirst({ where: { subscriberId: sub.id, status: 'ACTIVE' } });
+    const paidEnd = open ? open.previousExpiresAt : sub.expiresAt;
+    if (open) await tx.subscriberExtension.update({ where: { id: open.id }, data: { status: 'SETTLED', closedAt: now } });
+    const base = paidEnd && paidEnd > now ? paidEnd : now;
     const policy = readSubscriberPolicy((await tx.tenant.findUniqueOrThrow({ where: { id: sub.tenantId }, select: { settings: true } })).settings);
     const expiresAt = alignToHour(new Date(base.getTime() + plan.validitySeconds * 1000 * periods), policy.expiryHour);
 

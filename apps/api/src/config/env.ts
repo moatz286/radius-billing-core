@@ -50,6 +50,14 @@ export const envSchema = z.object({
   WG_HUB_ENDPOINT: z.string().regex(/^[A-Za-z0-9.-]+:\d{1,5}$/, 'Use host:port, such as hub.example.com:51820').optional(),
   /** The hub's address inside the tunnel. */
   WG_HUB_TUNNEL_IP: z.ipv4().optional(),
+  /** Where the provider-facing web app serves a provider's public store, e.g. https://app.example.com/store (the slug is appended). Unset: the store widget shows plans without a buy link. */
+  STORE_BASE_URL: z.url({ protocol: /^https?$/ }).optional(),
+  /** This API's public address, used in the store widget script. Unset: taken from the request. */
+  PUBLIC_API_URL: z.url({ protocol: /^https?$/ }).optional(),
+  /** Remote Winbox: the hub's public name or address, and the port range it forwards from. Unset: remote access cannot be switched on. */
+  WINBOX_PUBLIC_HOST: z.string().regex(/^[A-Za-z0-9.-]+$/, 'A host name or address').optional(),
+  WINBOX_PORT_MIN: z.coerce.number().int().min(1024).max(65535).default(20000),
+  WINBOX_PORT_MAX: z.coerce.number().int().min(1024).max(65535).default(29999),
   /** Where FreeRADIUS listens inside the tunnel. Defaults to the hub. */
   RADIUS_SERVER_TUNNEL_IP: z.ipv4().optional(),
 })

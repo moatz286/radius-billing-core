@@ -27,6 +27,13 @@ export class ReportsController {
     return this.reports.sales(user, query);
   }
 
+  /** Takings less expenses per day, with the expenses by category. For the provider's administrator. */
+  @Staff('reports.view')
+  @Get('financial')
+  financial(@CurrentUser() user: AuthUser, @Query({ schema: rangeSchema }) query: Range) {
+    return this.reports.financial(user, query);
+  }
+
   @Can(AccessPolicy, 'seller')
   @Get('usage')
   usage(@CurrentUser() user: AuthUser, @Query({ schema: rangeSchema }) query: Range) {

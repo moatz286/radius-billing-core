@@ -129,13 +129,14 @@ interface Claimed {
   attempts: number;
 }
 
-async function claim(db: PrismaClient, now: Date, limit: number): Promise<Claimed[]> {
+async function claim(db: PrismaClient, now: Date, limit: number, only?: string): Promise<Claimed[]> {
   const stale = new Date(now.getTime() - CLAIM_TIMEOUT_MS);
   return db.$queryRaw<Claimed[]>(Prisma.sql`
     UPDATE "MessageLog" SET status = 'SENDING', "claimedAt" = ${now}, attempts = attempts + 1
     WHERE id IN (
       SELECT id FROM "MessageLog"
       WHERE attempts < ${MAX_ATTEMPTS}
+        ${only ? Prisma.sql`AND id = ${only}::uuid` : Prisma.empty}
         AND ((status = 'PENDING' AND "nextAttemptAt" <= ${now}) OR (status = 'SENDING' AND "claimedAt" < ${stale}))
       ORDER BY "nextAttemptAt", "createdAt"
       LIMIT ${limit}
@@ -176,9 +177,10 @@ export async function sendPendingMessages(db: PrismaClient, o: SendOptions): Pro
 
 async function sendOne(db: PrismaClient, m: Claimed, s: ReminderSettings, o: SendOptions, report: SendReport): Promise<void> {
   const now = o.now ?? new Date();
-  // TEST messages are sent at once by the API; here only queued ones, which honour the switch.
-  if (!s.enabled || !providerReady(s) || !m.phone) {
-    await db.messageLog.update({ where: { id: m.id }, data: { status: 'SKIPPED', error: !m.phone ? 'No phone number' : 'Reminders were switched off before it was sent' } });
+  // TEST messages are sent at once by the API; queued reminders honour the master switch. A card was asked for by a person, so only the gateway has to be ready.
+  const switchedOff = m.kind === 'CARD' ? false : !s.enabled;
+  if (switchedOff || !providerReady(s) || !m.phone) {
+    await db.messageLog.update({ where: { id: m.id }, data: { status: 'SKIPPED', error: !m.phone ? 'No phone number' : 'The gateway was switched off or removed before it was sent' } });
     report.skipped++;
     return;
   }
@@ -198,6 +200,16 @@ async function sendOne(db: PrismaClient, m: Claimed, s: ReminderSettings, o: Sen
       report.retrying++;
     }
   }
+}
+
+/** Sends one waiting message now instead of at the worker's next run. If it fails, the worker's retries still apply. */
+export async function deliverNow(db: PrismaClient, id: string, o: SendOptions): Promise<SendReport> {
+  const report: SendReport = { sent: 0, failed: 0, retrying: 0, skipped: 0 };
+  const [m] = await claim(db, o.now ?? new Date(), 1, id);
+  if (!m) return report;
+  const tenant = await db.tenant.findUnique({ where: { id: m.tenantId }, select: { settings: true } });
+  await sendOne(db, m, readReminders(tenant?.settings), o, report);
+  return report;
 }
 
 /** Sends one test message now, outside the queue, and keeps it in the log. Returns the log row. */

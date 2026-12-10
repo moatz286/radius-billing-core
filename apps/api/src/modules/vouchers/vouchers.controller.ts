@@ -7,7 +7,7 @@ import type { Response } from 'express';
 import { AccessPolicy } from '../../common/access.policy.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { khartoumToday } from '../../common/khartoum.js';
-import { codeSchema, createBatchSchema, exportVouchersSchema, listVouchersSchema, type CreateBatch, type ExportVouchers, type ListVouchers } from './vouchers.schemas.js';
+import { codeSchema, createBatchSchema, deleteVouchersSchema, exportVouchersSchema, listVouchersSchema, type CreateBatch, type DeleteVouchers, type ExportVouchers, type ListVouchers } from './vouchers.schemas.js';
 import { VouchersService } from './vouchers.service.js';
 import { Staff } from '../../common/staff.decorator.js';
 
@@ -36,6 +36,13 @@ export class VouchersController {
   async export(@CurrentUser() user: AuthUser, @Query({ schema: exportVouchersSchema }) query: ExportVouchers, @Res({ passthrough: true }) res: Response) {
     res.setHeader('Content-Disposition', `attachment; filename="vouchers-${khartoumToday()}.csv"`);
     return new StreamableFile(Readable.from(this.vouchers.exportCsv(user, query), { objectMode: false }));
+  }
+
+  /** Deletes cards by code, or every expired and used-up card (`{ "expired": true, "olderThanDays": 30 }`). Finished or never-sold cards only. */
+  @Staff('vouchers.manage')
+  @Post('vouchers/delete')
+  remove(@CurrentUser() user: AuthUser, @Body({ schema: deleteVouchersSchema }) body: DeleteVouchers) {
+    return this.vouchers.remove(user, body);
   }
 
   @Can(AccessPolicy, 'seller')

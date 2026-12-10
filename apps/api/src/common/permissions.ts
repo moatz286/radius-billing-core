@@ -20,7 +20,10 @@ export const PERMISSIONS = {
   'payments.review': 'Review payment receipts and bank statements',
   'payments.settings': 'Payment settings and the online payment provider',
   'sessions.disconnect': 'Disconnect customers and see the disconnect commands',
-  'reports.view': 'The administrator\'s summary report',
+  'reports.view': 'The administrator\'s summary report and the financial report',
+  'expenses.manage': 'Record, edit and delete the provider\'s expenses',
+  'audit.view': 'The activity log: who changed what',
+  'hotspot.manage': 'Hotspot login-page announcements',
 } as const;
 
 export type Permission = keyof typeof PERMISSIONS;

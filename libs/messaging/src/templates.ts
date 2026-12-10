@@ -32,3 +32,11 @@ export function templateFor(settings: ReminderSettings, kind: TemplateKind): str
 export function khartoumDay(d: Date): string {
   return new Date(d.getTime() + 2 * 3_600_000).toISOString().slice(0, 10);
 }
+
+export const CARD_PLACEHOLDERS = ['plan', 'code', 'provider'] as const;
+export const DEFAULT_CARD_TEMPLATE = 'بطاقة الإنترنت ({plan})\nكود الدخول: {code}\n{provider}';
+
+/** One card's text; several cards for one customer are joined by a blank line. */
+export function renderCard(template: string | null, v: { plan: string; code: string; provider: string }): string {
+  return (template ?? DEFAULT_CARD_TEMPLATE).replace(/\{(\w+)\}/g, (whole, key: string) => (key in v ? v[key as keyof typeof v] : whole)).trim();
+}

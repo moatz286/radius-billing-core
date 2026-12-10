@@ -77,6 +77,34 @@ PEERS=$(mktemp)
 wg syncconf wg0 "$PEERS"
 rm -f "$PEERS"
 
+# What the hub sees of each tunnel (last handshake, bytes), written to the nas table for the API's VPN monitoring. Keys are
+# checked before they are used in the statement.
+wg show wg0 dump | tail -n +2 | while IFS=$'\t' read -r key _psk _endpoint _ips handshake rx tx _keepalive; do
+  if [[ "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]] && [[ "$handshake" =~ ^[0-9]+$ ]] && [[ "$rx" =~ ^[0-9]+$ ]] && [[ "$tx" =~ ^[0-9]+$ ]]; then
+    printf "UPDATE nas SET \"wgHandshakeAt\" = CASE WHEN %s > 0 THEN to_timestamp(%s) AT TIME ZONE 'UTC' END, \"wgRxBytes\" = %s, \"wgTxBytes\" = %s, \"wgCheckedAt\" = now() AT TIME ZONE 'UTC' WHERE \"wgPublicKey\" = '%s';\n" "$handshake" "$handshake" "$rx" "$tx" "$key"
+  fi
+done | psql "$PSQL_URL" -q -v ON_ERROR_STOP=0 >/dev/null || log "could not record tunnel state"
+
+# ---- remote Winbox -----------------------------------------------------------------------------
+# A router whose remote access is switched on (and not yet expired) is reachable at <hub>:<its port> until the API's end time: the
+# hub forwards that port to the router's Winbox (8291) through the tunnel. The rules are rebuilt every pass, so an expired or
+# switched-off router drops out within a minute. Connections already open stay up (conntrack).
+sysctl -qw net.ipv4.ip_forward=1
+for spec in "nat PREROUTING RADIUS_WINBOX_DNAT" "nat POSTROUTING RADIUS_WINBOX_SNAT" "filter FORWARD RADIUS_WINBOX_FWD"; do
+  read -r tbl parent chain <<<"$spec"
+  iptables -t "$tbl" -N "$chain" 2>/dev/null || true
+  iptables -t "$tbl" -C "$parent" -j "$chain" 2>/dev/null || iptables -t "$tbl" -I "$parent" -j "$chain"
+  iptables -t "$tbl" -F "$chain"
+done
+psql "$PSQL_URL" -At -F ' ' -c "select \"winboxPort\", \"tunnelIp\" from nas where \"isActive\" and \"winboxPort\" is not null and \"winboxUntil\" > now() at time zone 'utc'" |
+  while read -r port ip; do
+    if [[ "$port" =~ ^[0-9]{4,5}$ ]] && [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+      iptables -t nat -A RADIUS_WINBOX_DNAT -p tcp --dport "$port" -j DNAT --to-destination "$ip:8291"
+      iptables -t nat -A RADIUS_WINBOX_SNAT -o wg0 -d "$ip" -p tcp --dport 8291 -j MASQUERADE
+      iptables -A RADIUS_WINBOX_FWD -d "$ip" -p tcp --dport 8291 -j ACCEPT
+    fi
+  done
+
 # ---- containers --------------------------------------------------------------------------------
 echo "$TOKEN" | docker login -u oauth2accesstoken --password-stdin "$REGION-docker.pkg.dev" >/dev/null 2>&1
 

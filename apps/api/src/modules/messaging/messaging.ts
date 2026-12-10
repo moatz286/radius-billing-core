@@ -4,10 +4,13 @@ import { isIP } from 'node:net';
 import { z } from 'zod';
 import { CryptoService, SecretBox } from '@app/crypto';
 import { DatabaseService, type Prisma } from '@app/database';
-import { DEFAULT_TEMPLATES, TEMPLATE_KINDS, TEMPLATE_PLACEHOLDERS, normalisePhone, providerReady, readReminders, sendTestMessage, type ReminderSettings } from '@app/messaging';
-import { tenantScope } from '../../common/tenancy/tenant-scope.js';
+import { CARD_PLACEHOLDERS, DEFAULT_CARD_TEMPLATE, DEFAULT_TEMPLATES, TEMPLATE_KINDS, TEMPLATE_PLACEHOLDERS, deliverNow, normalisePhone, providerReady, readReminders, renderCard, sendTestMessage, type ReminderSettings } from '@app/messaging';
+import { resellerScope, tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { Staff } from '../../common/staff.decorator.js';
 import { Owner } from '../../common/owner.decorator.js';
+import { Can } from '@nestjs/authorization';
+import { Throttle } from '@nestjs/throttler';
+import { AccessPolicy } from '../../common/access.policy.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 
@@ -59,6 +62,8 @@ export const patchRemindersSchema = z
       .partial(),
     /** A text replaces the default; null goes back to the default. */
     templates: z.object({ expirySoon: text(500).nullable(), expired: text(500).nullable(), debtSuspended: text(500).nullable() }).partial(),
+    /** The text that delivers a card; null goes back to the default. */
+    cardTemplate: text(500).nullable(),
   })
   .partial()
   .refine((v) => Object.keys(v).filter((k) => k !== 'tenantId').length > 0, 'Nothing to update');
@@ -66,10 +71,18 @@ export type PatchReminders = z.infer<typeof patchRemindersSchema>;
 
 export const testSchema = z.object({ tenantId: z.uuid().optional(), phone: text(40), text: text(500).default('Test message from your billing system') });
 
+export const sendCardsSchema = z.object({
+  tenantId: z.uuid().optional(),
+  /** Cards for one customer go out in one message. */
+  codes: z.array(z.string().trim().min(1).max(64)).min(1).max(20).refine((c) => new Set(c).size === c.length, 'A card is listed twice'),
+  phone: text(40),
+});
+export type SendCards = z.infer<typeof sendCardsSchema>;
+
 export const listMessagesSchema = z.object({
   tenantId: z.uuid().optional(),
   status: z.enum(['PENDING', 'SENDING', 'SENT', 'FAILED', 'SKIPPED']).optional(),
-  kind: z.enum(['EXPIRY_SOON', 'EXPIRED', 'DEBT_SUSPENDED', 'TEST']).optional(),
+  kind: z.enum(['EXPIRY_SOON', 'EXPIRED', 'DEBT_SUSPENDED', 'TEST', 'CARD']).optional(),
   subscriberId: z.uuid().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
   cursor: z.uuid().optional(),
@@ -88,11 +101,21 @@ function present(s: ReminderSettings) {
     templates: s.templates,
     defaultTemplates: DEFAULT_TEMPLATES,
     placeholders: TEMPLATE_PLACEHOLDERS,
+    cardTemplate: s.cardTemplate,
+    defaultCardTemplate: DEFAULT_CARD_TEMPLATE,
+    cardPlaceholders: CARD_PLACEHOLDERS,
   };
 }
 
+/** A card's code is a login: the log shows it hidden but for its last three characters. */
+function maskCodes(body: string, codes: string[]): string {
+  return codes.reduce((t, c) => t.split(c).join(`${'•'.repeat(Math.max(c.length - 3, 1))}${c.slice(-3)}`), body);
+}
+
 function presentMessage(m: { id: string; subscriberId: string | null; username: string | null; phone: string | null; kind: string; status: string; body: string; provider: string | null; error: string | null; attempts: number; nextAttemptAt: Date; createdAt: Date; sentAt: Date | null }) {
-  return { id: m.id, subscriberId: m.subscriberId, username: m.username, phone: m.phone, kind: m.kind, status: m.status, body: m.body, provider: m.provider, error: m.error, attempts: m.attempts, nextAttemptAt: m.status === 'PENDING' ? m.nextAttemptAt : null, createdAt: m.createdAt, sentAt: m.sentAt };
+  const codes = m.kind === 'CARD' ? (m.username?.split(',') ?? []) : [];
+  const hide = (t: string) => (codes.length ? maskCodes(t, codes) : t);
+  return { id: m.id, subscriberId: m.subscriberId, username: m.username ? hide(m.username) : null, phone: m.phone, kind: m.kind, status: m.status, body: hide(m.body), provider: m.provider, error: m.error, attempts: m.attempts, nextAttemptAt: m.status === 'PENDING' ? m.nextAttemptAt : null, createdAt: m.createdAt, sentAt: m.sentAt };
 }
 
 @Injectable()
@@ -143,6 +166,7 @@ export class MessagingService {
         else if (v !== undefined) next.templates[k] = v;
       }
     }
+    if (input.cardTemplate !== undefined) next.cardTemplate = input.cardTemplate;
     if (next.enabled && !providerReady(next)) throw new BadRequestException('Set up the gateway before switching reminders on');
     await this.db.$transaction(async (tx) => {
       // One atomic write of just this key, so a concurrent change to another setting is not overwritten.
@@ -179,6 +203,39 @@ export class MessagingService {
     return { items: page.map(presentMessage), nextCursor: rows.length > q.limit ? page[page.length - 1]!.id : null };
   }
 
+  /**
+   * Texts one or more cards to a customer's phone through the provider's gateway. The seller sees only their own cards; a card that is
+   * deleted, disabled, expired or used up is refused. The message is sent at once and, if the gateway fails, tried again by the worker.
+   */
+  async sendCards(user: AuthUser, input: SendCards) {
+    const tenantId = tenantScope(user, input.tenantId);
+    const s = await this.settingsOf(tenantId);
+    if (!providerReady(s)) throw new BadRequestException('Set up the message gateway before sending cards');
+    const to = normalisePhone(input.phone, s.countryCode);
+    if (!to) throw new BadRequestException('The phone number is not a valid number');
+    const where: Prisma.VoucherWhereInput = { ...tenantWhere(user, tenantId), username: { in: input.codes }, deletedAt: null };
+    const reseller = resellerScope(user);
+    if (reseller) where.resellerId = reseller;
+    const vouchers = await this.db.voucher.findMany({ where, select: { username: true, status: true, planId: true } });
+    const byCode = new Map(vouchers.map((v) => [v.username, v]));
+    const missing = input.codes.filter((c) => !byCode.has(c));
+    if (missing.length) throw new NotFoundException(`No such card: ${missing.join(', ')}`);
+    const unusable = vouchers.filter((v) => v.status !== 'UNUSED' && v.status !== 'ACTIVE');
+    if (unusable.length) throw new BadRequestException(`These cards can no longer be used: ${unusable.map((v) => v.username).join(', ')}`);
+    const [plans, tenant] = await Promise.all([
+      this.db.plan.findMany({ where: { id: { in: [...new Set(vouchers.map((v) => v.planId))] } }, select: { id: true, name: true } }),
+      this.db.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { name: true } }),
+    ]);
+    const planName = new Map(plans.map((p) => [p.id, p.name]));
+    const body = input.codes.map((code) => renderCard(s.cardTemplate, { plan: planName.get(byCode.get(code)!.planId) ?? '', code, provider: tenant.name })).join('\n\n');
+    const row = await this.db.messageLog.create({ data: { tenantId, phone: to, kind: 'CARD', status: 'PENDING', body, username: input.codes.join(','), provider: s.provider } });
+    await this.audit.record({ tenantId, actor: user.id, action: 'voucher.send', entity: 'MessageLog', entityId: row.id, meta: { codes: input.codes, phoneEnd: to.slice(-3) } });
+    const key = process.env.SECRET_ENCRYPTION_KEY;
+    await deliverNow(this.db, row.id, { box: key ? new SecretBox(key) : null });
+    const done = await this.db.messageLog.findUniqueOrThrow({ where: { id: row.id } });
+    return presentMessage(done);
+  }
+
   /** Puts a failed message back in the queue for another three tries. */
   async retry(user: AuthUser, id: string, tenantId?: string) {
     tenantId = tenantScope(user, tenantId);
@@ -209,6 +266,15 @@ export class MessagingController {
   @HttpCode(200)
   test(@CurrentUser() user: AuthUser, @Body({ schema: testSchema }) body: z.infer<typeof testSchema>) {
     return this.messaging.test(user, body);
+  }
+
+  /** Texts cards to a customer. Staff and resellers alike; a reseller only their own cards. */
+  @Can(AccessPolicy, 'seller')
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Post('vouchers/send')
+  @HttpCode(200)
+  sendCards(@CurrentUser() user: AuthUser, @Body({ schema: sendCardsSchema }) body: SendCards) {
+    return this.messaging.sendCards(user, body);
   }
 
   @Staff('messaging.manage')

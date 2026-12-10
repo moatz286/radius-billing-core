@@ -19,6 +19,8 @@ export interface ReminderSettings {
   };
   /** Per-kind text replacing the default. See TEMPLATE_PLACEHOLDERS. */
   templates: Partial<Record<TemplateKind, string>>;
+  /** The text that delivers a card; null is the default. See CARD_PLACEHOLDERS. */
+  cardTemplate: string | null;
 }
 
 export const DEFAULT_REMINDERS: ReminderSettings = {
@@ -29,6 +31,7 @@ export const DEFAULT_REMINDERS: ReminderSettings = {
   twilio: { accountSid: null, from: null, channel: 'sms', authTokenEnc: null },
   triggers: { expirySoon: { enabled: true, daysBefore: 3 }, expired: { enabled: true }, debtSuspended: { enabled: true } },
   templates: {},
+  cardTemplate: null,
 };
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.length > 0 ? v : null);
@@ -61,6 +64,7 @@ export function readReminders(settings: unknown): ReminderSettings {
       debtSuspended: { enabled: flag(obj(triggers.debtSuspended).enabled, true) },
     },
     templates,
+    cardTemplate: typeof raw.cardTemplate === 'string' && raw.cardTemplate.trim().length > 0 ? raw.cardTemplate : null,
   };
 }
 

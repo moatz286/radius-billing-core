@@ -13,7 +13,7 @@ bodies, generated from the Zod schemas) and `/docs` is an interactive page. Use 
 (for example `npx openapi-typescript <base>/docs-json -o api.d.ts`). Response bodies are not described in it:
 those are in this guide and the other files in `docs/`.
 
-Customer reminders (settings, gateway test and the send log) are in `docs/reminders.md`.
+Customer reminders (settings, gateway test and the send log) are in `docs/reminders.md`. Expenses and the financial report, card history and deletion, the activity log, temporary extensions, the hotspot login page, the public store and widget, the web POS catalog, and device and VPN monitoring with remote Winbox are in `docs/operations.md`.
 
 ## Errors
 
@@ -47,6 +47,11 @@ Every error is `{ "statusCode": 409, "error": "Conflict", "message": "…English
 | `SUBSCRIBER_ONLINE` | 409 | deleting a subscriber who is online | |
 | `SUBSCRIBER_NOT_ACTIVE` | 409 | buying an add-on for a subscriber who is not active | |
 | `SUBSCRIBER_BALANCE_INSUFFICIENT` | 402 | renewing from a balance that does not cover it (without `allowDebt`) | `available`, `retailTotal` |
+| `EXTENSION_ALREADY_ACTIVE` | 409 | granting an extension while the subscriber already has an open one | |
+| `EXTENSION_NOT_ACTIVE` | 409 | cancelling an extension that is already over | |
+| `REMOTE_ACCESS_NOT_CONFIGURED` | 409 | switching remote Winbox on when the server has no `WINBOX_PUBLIC_HOST` | |
+| `REMOTE_ACCESS_NO_PORT` | 409 | every remote access port is taken | |
+| `DEVICE_INACTIVE` | 409 | switching remote access on for a device that is switched off | |
 | `APP_NOT_ENABLED` | 403 | the provider has not switched the customer app on | |
 | `APP_PERMISSION_DENIED` | 403 | the provider has not allowed this in the customer app | `permission` |
 | `APP_ACCOUNT_LOCKED` | 429 | five wrong passwords in a row; try again in 15 minutes | |

@@ -4,6 +4,8 @@ import { DatabaseService } from '@app/database';
 import { probeRouter, RouterOsError } from '@app/mikrotik';
 import { parseProbeConfig } from './probe-config.js';
 
+const SAMPLE_RETENTION_DAYS = 7;
+
 export interface ProbeReport {
   probed: number;
   ok: number;
@@ -23,6 +25,7 @@ export class DeviceProbeService implements OnApplicationBootstrap, OnModuleDestr
   private stopped = false;
   private inFlight: Promise<unknown> = Promise.resolve();
   private warnedNoKey = false;
+  private lastPrune = 0;
 
   constructor(
     private readonly db: DatabaseService,
@@ -73,19 +76,32 @@ export class DeviceProbeService implements OnApplicationBootstrap, OnModuleDestr
             where: { id: d.id },
             data: { lastSeenAt: now, lastProbeAt: now, probeOk: true, probeError: null, rosVersion: h.version, boardName: h.boardName, uptimeSeconds: h.uptimeSeconds, cpuLoad: h.cpuLoad },
           });
+          await this.db.nasProbeSample.create({ data: { nasId: d.id, at: now, ok: true, cpuLoad: h.cpuLoad, uptimeSeconds: h.uptimeSeconds } });
           report.ok++;
         } catch (e) {
           report.failed++;
           // The message never holds the password: RouterOsError texts are written without it, and a
           // decryption failure's text names no secret.
           const error = (e instanceof RouterOsError ? e.message : `Could not probe: ${(e as Error).message}`).slice(0, 200);
-          await this.db.nasDevice.update({ where: { id: d.id }, data: { lastProbeAt: new Date(), probeOk: false, probeError: error } });
+          const at = new Date();
+          await this.db.nasDevice.update({ where: { id: d.id }, data: { lastProbeAt: at, probeOk: false, probeError: error } });
+          await this.db.nasProbeSample.create({ data: { nasId: d.id, at, ok: false, error } });
         }
       }
     };
     await Promise.all(Array.from({ length: Math.min(config.concurrency, devices.length) }, worker));
+    await this.pruneSamples();
     if (report.failed > 0) this.logger.warn(`Router probe: ${report.ok} answered, ${report.failed} did not.`);
     return report;
+  }
+
+  /** The monitoring history is kept for a week; checked once an hour. */
+  private async pruneSamples(): Promise<void> {
+    const now = Date.now();
+    if (now - this.lastPrune < 3_600_000) return;
+    this.lastPrune = now;
+    const { count } = await this.db.nasProbeSample.deleteMany({ where: { at: { lt: new Date(now - SAMPLE_RETENTION_DAYS * 86_400_000) } } });
+    if (count > 0) this.logger.log(`Removed ${count} old router probe samples.`);
   }
 
   private schedule(ms: number): void {

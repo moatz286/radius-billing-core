@@ -176,4 +176,59 @@ describe.skipIf(!TEST_DB_URL)('customer reminders', () => {
     const back = await patch({ templates: { expired: null } });
     expect(back.body.templates).toEqual({});
   });
+
+  describe('card delivery', () => {
+    let codes: string[];
+    let reseller: { token: string; id: string };
+    beforeAll(async () => {
+      await patch({ enabled: false, provider: 'webhook', webhook: { url: gatewayUrl, secret: null } });
+      reseller = await t.reseller({ tenantId: tenant.id, balance: '100000' });
+      codes = (await t.call('POST', '/voucher-batches', { token: admin.token, body: { planId: plan.id, quantity: 3 } })).body.codes;
+    });
+
+    it('sends the card at once, even with reminders switched off, and keeps the code hidden in the log', async () => {
+      mode = 'ok';
+      const before = received.length;
+      const r = await t.call('POST', '/vouchers/send', { token: admin.token, body: { codes: [codes[0], codes[1]], phone: '0912345678' } });
+      expect(r.status).toBe(200);
+      expect(r.body).toMatchObject({ kind: 'CARD', status: 'SENT', phone: '+249912345678' });
+      expect(received.length).toBe(before + 1);
+      const sent = received.at(-1)!.body;
+      expect(sent).toMatchObject({ to: '+249912345678', kind: 'CARD' });
+      expect(sent.text).toContain(codes[0]);
+      expect(sent.text).toContain(codes[1]);
+      expect(JSON.stringify(r.body)).not.toContain(codes[0]);
+      const list = (await logs('?kind=CARD')).body.items[0];
+      expect(JSON.stringify(list)).not.toContain(codes[0]);
+      expect(await t.db.auditLog.count({ where: { tenantId: tenant.id, action: 'voucher.send' } })).toBe(1);
+    });
+
+    it('a failing gateway leaves the card waiting for the worker to retry', async () => {
+      mode = 'fail';
+      const r = await t.call('POST', '/vouchers/send', { token: admin.token, body: { codes: [codes[2]], phone: '0912345678' } });
+      expect(r.body).toMatchObject({ status: 'PENDING', attempts: 1 });
+      expect(r.body.error).toContain('500');
+      mode = 'ok';
+    });
+
+    it('refuses unknown, unusable and foreign cards, a bad number, and a missing gateway', async () => {
+      expect((await t.call('POST', '/vouchers/send', { token: admin.token, body: { codes: ['NOPE-0000'], phone: '0912345678' } })).status).toBe(404);
+      expect((await t.call('POST', '/vouchers/send', { token: admin.token, body: { codes: [codes[0]], phone: '12' } })).status).toBe(400);
+      expect((await t.call('POST', '/vouchers/send', { token: admin.token, body: { codes: [codes[0], codes[0]], phone: '0912345678' } })).status).toBe(400);
+      // a reseller does not see the admin's cards
+      expect((await t.call('POST', '/vouchers/send', { token: reseller.token, body: { codes: [codes[0]], phone: '0912345678' } })).status).toBe(404);
+      await t.call('POST', `/vouchers/${codes[0]}/disable`, { token: admin.token });
+      expect((await t.call('POST', '/vouchers/send', { token: admin.token, body: { codes: [codes[0]], phone: '0912345678' } })).status).toBe(400);
+      await patch({ provider: null });
+      expect((await t.call('POST', '/vouchers/send', { token: admin.token, body: { codes: [codes[1]], phone: '0912345678' } })).status).toBe(400);
+    });
+
+    it('uses the provider\'s own card text', async () => {
+      await patch({ provider: 'webhook', webhook: { url: gatewayUrl }, cardTemplate: 'Code {code} for {plan}' });
+      const r = await t.call('POST', '/vouchers/send', { token: admin.token, body: { codes: [codes[1]], phone: '0912345678' } });
+      expect(r.body.status).toBe('SENT');
+      expect(received.at(-1)!.body.text).toBe(`Code ${codes[1]} for Home 10`);
+      expect((await patch({ cardTemplate: null })).body.cardTemplate).toBeNull();
+    });
+  });
 });

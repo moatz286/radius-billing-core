@@ -173,6 +173,14 @@ model NasDevice {
   latitude      Float?
   longitude     Float?
   address       String?
+  // Remote Winbox: the hub forwards this public port to the router's Winbox until `winboxUntil` (see docs/monitoring.md).
+  winboxPort    Int?      @unique
+  winboxUntil   DateTime?
+  // The tunnel as the hub sees it (the hub's reconcile pass writes these every minute).
+  wgHandshakeAt DateTime?
+  wgRxBytes     BigInt?
+  wgTxBytes     BigInt?
+  wgCheckedAt   DateTime?
 
   @@index([tenantId])
   @@index([tenantId, groupId])
@@ -240,8 +248,12 @@ model Voucher {
   soldAt      DateTime?
   activatedAt DateTime?
   expiresAt   DateTime?
+  /// Set when an administrator deletes the card: the login is removed, the row stays as the record.
+  deletedAt   DateTime?
+  deletedBy   String?       @db.Uuid
   createdAt   DateTime      @default(now())
 
+  @@index([tenantId, deletedAt])
   @@index([tenantId, status])
   @@index([batchId])
   @@index([resellerId, createdAt])
@@ -764,6 +776,7 @@ enum MessageKind {
   EXPIRED
   DEBT_SUSPENDED
   TEST
+  CARD
 }
 
 enum MessageStatus {
@@ -909,4 +922,71 @@ model ProviderPayment {
 
   @@index([tenantId, createdAt])
   @@index([status, createdAt])
+}
+
+/// Money a provider spent (rent, bandwidth, salaries...), to set against the takings in the financial report.
+model Expense {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  category  String
+  amount    Decimal  @db.Decimal(14, 2)
+  note      String?
+  spentOn   DateTime @db.Date // a Khartoum calendar day
+  createdBy String?  @db.Uuid
+  createdAt DateTime @default(now())
+
+  @@index([tenantId, spentOn])
+}
+
+enum ExtensionStatus {
+  ACTIVE // granted and not yet paid for
+  SETTLED // the subscriber renewed afterwards
+  ENDED // ran out without a renewal
+  CANCELLED // an administrator took it back
+}
+
+/// A temporary extension: access given before the subscriber has paid. The renewal that follows counts from the real end date.
+model SubscriberExtension {
+  id                String          @id @default(uuid()) @db.Uuid
+  tenantId          String          @db.Uuid
+  subscriberId      String          @db.Uuid
+  previousExpiresAt DateTime? // the paid period's real end (null: never paid)
+  extendedUntil     DateTime
+  reason            String?
+  status            ExtensionStatus @default(ACTIVE)
+  grantedBy         String?         @db.Uuid
+  createdAt         DateTime        @default(now())
+  closedAt          DateTime?
+
+  @@index([subscriberId, createdAt])
+  @@index([tenantId, createdAt])
+  @@index([status, extendedUntil])
+}
+
+/// A notice shown on the hotspot login page for a period.
+model HotspotAnnouncement {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @db.Uuid
+  title     String
+  body      String
+  startsAt  DateTime?
+  endsAt    DateTime?
+  isActive  Boolean   @default(true)
+  createdBy String?   @db.Uuid
+  createdAt DateTime  @default(now())
+
+  @@index([tenantId, isActive])
+}
+
+/// One look at a router by the net-worker, kept for the device's monitoring history.
+model NasProbeSample {
+  id            BigInt   @id @default(autoincrement())
+  nasId         Int
+  at            DateTime @default(now())
+  ok            Boolean
+  cpuLoad       Int?
+  uptimeSeconds Int?
+  error         String?
+
+  @@index([nasId, at])
 }

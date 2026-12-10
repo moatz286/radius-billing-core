@@ -27,6 +27,12 @@ variable "hub_wg_port" {
   default = 51820
 }
 
+variable "hub_winbox_ports" {
+  description = "TCP port range the hub forwards to routers' Winbox while remote access is on; must match the API's WINBOX_PORT_MIN-WINBOX_PORT_MAX."
+  type        = string
+  default     = "20000-29999"
+}
+
 variable "hub_tunnel_address" {
   description = "The hub's address inside the tunnel, with the prefix covering every router's tunnel address."
   type        = string
@@ -134,6 +140,20 @@ resource "google_compute_firewall" "hub_wireguard" {
   allow {
     protocol = "udp"
     ports    = [tostring(var.hub_wg_port)]
+  }
+}
+
+# Remote Winbox: the hub forwards one port per router to the router's Winbox while remote access is switched on (see
+# docs/monitoring.md). Nothing listens on a port until the API opens it, and it closes by itself.
+resource "google_compute_firewall" "hub_winbox" {
+  name          = "radius-hub-winbox"
+  network       = google_compute_network.vpc.name
+  direction     = "INGRESS"
+  source_ranges = ["0.0.0.0/0"]
+  target_tags   = ["radius-hub"]
+  allow {
+    protocol = "tcp"
+    ports    = [var.hub_winbox_ports]
   }
 }
 
