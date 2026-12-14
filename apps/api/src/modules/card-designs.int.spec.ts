@@ -31,7 +31,7 @@ describe.skipIf(!TEST_DB_URL)('card print designs', () => {
     expect(res.status).toBe(201);
     expect(res.body).toMatchObject({ name: 'Plain', layout: 'A4', isDefault: false, config: { columns: 3, cardWidthMm: 62, fields: ['planName', 'price', 'validity'], accentColor: '#0b5ed7' } });
     expect((await design({ name: 'Plain' })).status).toBe(409);
-    for (const config of [{ columns: 9 }, { accentColor: 'red' }, { logoUrl: 'http://x.test/a.png' }, { fields: ['nope'] }, { cardWidthMm: 5 }]) {
+    for (const config of [{ columns: 13 }, { accentColor: 'red' }, { logoUrl: 'http://x.test/a.png' }, { fields: ['nope'] }, { cardWidthMm: 5 }]) {
       expect((await design({ name: `Bad${++n}`, config })).status).toBe(400);
     }
     expect((await design({ name: `BadLayout${++n}`, layout: 'A3' })).status).toBe(400);

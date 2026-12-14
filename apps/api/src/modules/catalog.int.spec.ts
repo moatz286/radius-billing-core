@@ -109,7 +109,7 @@ describe.skipIf(!TEST_DB_URL)('plans and vouchers', () => {
       expect(res.body).toMatchObject({ quantity: 25, layout: 'T80', status: 'READY', planId: plan.id });
       expect(res.body.codes).toHaveLength(25);
       expect(new Set(res.body.codes).size).toBe(25);
-      expect(res.body.codes.every((c: string) => c.startsWith('WF') && c.length === 10)).toBe(true);
+      expect(res.body.codes.every((c: string) => c.startsWith('WF') && c.length === 12 && /^\d+$/.test(c.slice(2)))).toBe(true);
 
       const group = (await t.db.plan.findUniqueOrThrow({ where: { id: plan.id } })).radiusGroup;
       const code = res.body.codes[0];
