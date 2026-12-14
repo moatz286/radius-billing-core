@@ -4,9 +4,9 @@ const color = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'A colour like #0b5ed7');
 
 export const designConfigSchema = z.object({
   /** Cards across a sheet (A4 only; a thermal roll prints one a row). */
-  columns: z.number().int().min(1).max(6).default(3),
-  cardWidthMm: z.number().min(30).max(200).default(62),
-  cardHeightMm: z.number().min(20).max(120).default(38),
+  columns: z.number().int().min(1).max(12).default(3),
+  cardWidthMm: z.number().min(18).max(200).default(62),
+  cardHeightMm: z.number().min(10).max(120).default(38),
   gapMm: z.number().min(0).max(20).default(3),
   backgroundColor: color.default('#ffffff'),
   textColor: color.default('#111111'),
@@ -16,6 +16,12 @@ export const designConfigSchema = z.object({
   footer: z.string().trim().max(120).default(''),
   /** https address of the provider's logo. */
   logoUrl: z.url({ protocol: /^https$/ }).max(300).optional(),
+  /** A picture the provider made, drawn behind the text of every card: a PNG, JPEG or WebP as a data address (about 450 KB at most). */
+  backgroundImage: z
+    .string()
+    .max(600_000)
+    .regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/, 'A PNG, JPEG or WebP picture')
+    .optional(),
   /** Which details of the plan to print under the code, in this order. */
   fields: z.array(z.enum(['planName', 'price', 'validity', 'data', 'speed', 'uptime'])).max(6).default(['planName', 'price', 'validity']),
   codeLabel: z.string().trim().max(20).default('Code'),
@@ -71,13 +77,14 @@ export function renderCards(o: { layout: Layout; config: DesignConfig; plan: Car
   const pageW = o.layout === 'T58' ? 58 : 80;
   const cardW = thermal ? pageW - 4 : c.cardWidthMm;
   const lines = details(o.plan, c);
+  const bg = c.backgroundImage ? `background-image: url("${c.backgroundImage}"); background-size: 100% 100%; background-repeat: no-repeat;` : '';
   const card = (code: string) => `<div class="card">${c.logoUrl ? `<img class="logo" src="${esc(c.logoUrl)}" alt="">` : ''}${c.title ? `<div class="title">${esc(c.title)}</div>` : ''}<div class="label">${esc(c.codeLabel)}</div><div class="code">${esc(code)}</div>${lines.length ? `<div class="info">${lines.map((l) => `<span>${esc(l)}</span>`).join('')}</div>` : ''}${c.footer ? `<div class="footer">${esc(c.footer)}</div>` : ''}</div>`;
   const css = `
 @page { ${thermal ? `size: ${pageW}mm auto; margin: 0` : 'size: A4; margin: 8mm'} }
 * { box-sizing: border-box }
 body { margin: 0; font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif; color: ${c.textColor} }
 .sheet { display: ${thermal ? 'block' : 'grid'}; ${thermal ? `padding: 2mm; width: ${pageW}mm` : `grid-template-columns: repeat(${c.columns}, ${cardW}mm); gap: ${c.gapMm}mm; justify-content: start`} }
-.card { width: ${cardW}mm; ${thermal ? '' : `height: ${c.cardHeightMm}mm;`} ${thermal ? 'margin-bottom: 2mm;' : ''} padding: 2.5mm; background: ${c.backgroundColor}; ${c.border ? `border: 0.3mm solid ${c.accentColor};` : ''} border-radius: ${c.radiusMm}mm; overflow: hidden; break-inside: avoid; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center }
+.card { width: ${cardW}mm; ${thermal ? '' : `height: ${c.cardHeightMm}mm;`} ${thermal ? 'margin-bottom: 2mm;' : ''} padding: 2.5mm; background-color: ${c.backgroundColor}; ${bg} ${c.border ? `border: 0.3mm solid ${c.accentColor};` : ''} border-radius: ${c.radiusMm}mm; overflow: hidden; break-inside: avoid; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center }
 .logo { max-height: 8mm; max-width: 80%; margin-bottom: 1mm }
 .title { font-weight: 700; font-size: 10pt; color: ${c.accentColor} }
 .label { font-size: 7pt; opacity: .7; margin-top: 1mm }
