@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { DatabaseService, type Prisma, type Voucher } from '@app/database';
+import { DatabaseService, Prisma, type Voucher } from '@app/database';
 import { blockVouchers, createVoucherBatch, provisionVouchers, deprovisionVouchers, enqueueDisconnects, unblockVouchers } from '@app/radius';
 import { pageOf } from '../../common/pagination.js';
 import { resellerScope, tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
@@ -8,7 +8,7 @@ import type { AuthUser } from '../auth/auth-user.js';
 import { PlansService } from '../plans/plans.service.js';
 import { CSV_BOM, csvRow } from '../../common/csv.js';
 import { formatKhartoum } from '../../common/khartoum.js';
-import type { CreateBatch, DeleteVouchers, ImportBatch, ExportVouchers, ListVouchers } from './vouchers.schemas.js';
+import type { AddCards, AddData, ListBatches, CreateBatch, DeleteVouchers, ImportBatch, ExportVouchers, ListVouchers } from './vouchers.schemas.js';
 import { TenantLimitsService } from '../tenant-limits/tenant-limits.js';
 
 const EXPORT_PAGE = 1000;
@@ -308,6 +308,116 @@ export class VouchersService {
     const v = await this.db.voucher.findFirst({ where: { ...this.visibleTo(user), username: code, deletedAt: null } });
     if (!v) throw new NotFoundException('Voucher not found');
     return v;
+  }
+
+  private async findBatch(user: AuthUser, id: string) {
+    const own = resellerScope(user);
+    const batch = await this.db.voucherBatch.findFirst({ where: { id, ...tenantWhere(user), ...(own ? { resellerId: own } : {}) } });
+    if (!batch) throw new NotFoundException('Group not found');
+    return batch;
+  }
+
+  /** Groups of cards, newest first, each with how many cards are in each state. */
+  async listBatches(user: AuthUser, q: ListBatches) {
+    const own = resellerScope(user);
+    const rows = await this.db.voucherBatch.findMany({
+      where: { ...tenantWhere(user, q.tenantId), ...(own ? { resellerId: own } : {}) },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: q.limit + 1,
+      ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}),
+    });
+    const page = pageOf(rows, q.limit);
+    const ids = page.items.map((b) => b.id);
+    const [byStatus, sold, plans, resellers] = await Promise.all([
+      ids.length ? this.db.voucher.groupBy({ by: ['batchId', 'status'], where: { batchId: { in: ids }, deletedAt: null }, _count: { _all: true } }) : [],
+      ids.length ? this.db.voucher.groupBy({ by: ['batchId'], where: { batchId: { in: ids }, deletedAt: null, soldAt: { not: null } }, _count: { _all: true } }) : [],
+      this.db.plan.findMany({ where: { id: { in: [...new Set(page.items.map((b) => b.planId))] } }, select: { id: true, code: true, name: true, dataMiB: true } }),
+      this.db.reseller.findMany({ where: { id: { in: [...new Set(page.items.flatMap((b) => (b.resellerId ? [b.resellerId] : [])))] } }, select: { id: true, name: true } }),
+    ]);
+    const planOf = new Map(plans.map((p) => [p.id, p]));
+    const resellerOf = new Map(resellers.map((r) => [r.id, r.name]));
+    return {
+      items: page.items.map((b) => {
+        const counts: Record<string, number> = {};
+        for (const g of byStatus) if (g.batchId === b.id) counts[g.status] = g._count._all;
+        const plan = planOf.get(b.planId);
+        return {
+          id: b.id,
+          planId: b.planId,
+          planCode: plan?.code ?? null,
+          planName: plan?.name ?? null,
+          dataMiB: plan?.dataMiB === null || plan?.dataMiB === undefined ? null : Number(plan.dataMiB),
+          resellerId: b.resellerId,
+          resellerName: b.resellerId ? (resellerOf.get(b.resellerId) ?? null) : null,
+          quantity: b.quantity,
+          layout: b.layout,
+          status: b.status,
+          createdAt: b.createdAt,
+          counts,
+          sold: sold.find((g) => g.batchId === b.id)?._count._all ?? 0,
+        };
+      }),
+      nextCursor: page.nextCursor,
+    };
+  }
+
+  /** More cards in an existing group: the same plan, reseller and outlet. */
+  async addToBatch(user: AuthUser, id: string, input: AddCards) {
+    if (user.role === 'RESELLER') throw new BadRequestException('Resellers cannot add cards to a group');
+    const batch = await this.findBatch(user, id);
+    const plan = await this.db.plan.findUniqueOrThrow({ where: { id: batch.planId } });
+    if (!plan.isActive) throw new BadRequestException('This plan is not active');
+    await this.limits.assertRoom(batch.tenantId, 'cardsPerMonth', input.quantity);
+    return this.db.$transaction(async (tx) => {
+      const codes = await createVoucherBatch(tx, { tenantId: batch.tenantId, planId: plan.id, radiusGroup: plan.radiusGroup, batchId: batch.id, resellerId: batch.resellerId, quantity: input.quantity, length: input.length, prefix: input.prefix, charset: input.charset });
+      await tx.voucherBatch.update({ where: { id }, data: { quantity: { increment: codes.length } } });
+      await this.audit.record({ tenantId: batch.tenantId, actor: user.id, action: 'voucher-batch.add', entity: 'VoucherBatch', entityId: id, meta: { added: codes.length } }, tx);
+      return { id, added: codes.length, codes };
+    });
+  }
+
+  /**
+   * Puts the group's never-sold cards back to brand new: logins rebuilt from scratch (password, plan group, no block, no bound device,
+   * no expiry), usage back to zero, extra data removed. A card that is sold, in use, finished, or deleted is left exactly as it is
+   * and counted in `skipped`.
+   */
+  async resetBatch(user: AuthUser, id: string) {
+    if (user.role === 'RESELLER') throw new BadRequestException('Resellers cannot reset a group');
+    const batch = await this.findBatch(user, id);
+    const plan = await this.db.plan.findUniqueOrThrow({ where: { id: batch.planId } });
+    return this.db.$transaction(async (tx) => {
+      const all = await tx.voucher.findMany({ where: { batchId: id, deletedAt: null }, select: { id: true, username: true, status: true, soldAt: true, activatedAt: true } });
+      const fresh = all.filter((v) => (v.status === 'UNUSED' || v.status === 'DISABLED') && v.soldAt === null && v.activatedAt === null);
+      const names = fresh.map((v) => v.username);
+      if (names.length > 0) {
+        await tx.voucher.updateMany({ where: { id: { in: fresh.map((v) => v.id) }, soldAt: null, activatedAt: null }, data: { status: 'UNUSED', boundMac: null, expiresAt: null } });
+        await deprovisionVouchers(tx, names);
+        await provisionVouchers(tx, names, plan.radiusGroup);
+        await tx.$executeRaw`UPDATE voucher_usage SET closed_octets = 0, closed_seconds = 0, last_session_at = NULL WHERE username IN (${Prisma.join(names)})`;
+      }
+      await this.audit.record({ tenantId: batch.tenantId, actor: user.id, action: 'voucher-batch.reset', entity: 'VoucherBatch', entityId: id, meta: { reset: names.length, skipped: all.length - names.length } }, tx);
+      return { id, reset: names.length, skipped: all.length - names.length };
+    });
+  }
+
+  /**
+   * Extra gigabytes for the cards nobody has used yet (never activated, whether or not handed out). The card's cap is the plan's; the
+   * extra is taken off what it has used, the way a subscriber's add-on is, so a card in use or finished is never changed.
+   */
+  async addDataToBatch(user: AuthUser, id: string, input: AddData) {
+    if (user.role === 'RESELLER') throw new BadRequestException('Resellers cannot add data to a group');
+    const batch = await this.findBatch(user, id);
+    const plan = await this.db.plan.findUniqueOrThrow({ where: { id: batch.planId } });
+    if (plan.dataMiB === null) throw new BadRequestException('This plan has no data limit, so there is nothing to add');
+    const bytes = BigInt(input.gigabytes) * 1024n * 1048576n;
+    return this.db.$transaction(async (tx) => {
+      const eligible = await tx.voucher.findMany({ where: { batchId: id, deletedAt: null, status: 'UNUSED', activatedAt: null }, select: { username: true } });
+      const names = eligible.map((v) => v.username);
+      if (names.length > 0) await tx.$executeRaw`UPDATE voucher_usage SET closed_octets = closed_octets - ${bytes}::bigint WHERE username IN (${Prisma.join(names)})`;
+      const total = await tx.voucher.count({ where: { batchId: id, deletedAt: null } });
+      await this.audit.record({ tenantId: batch.tenantId, actor: user.id, action: 'voucher-batch.add-data', entity: 'VoucherBatch', entityId: id, meta: { gigabytes: input.gigabytes, topped: names.length, skipped: total - names.length } }, tx);
+      return { id, gigabytes: input.gigabytes, topped: names.length, skipped: total - names.length };
+    });
   }
 
   /** Every voucher query starts here: a tenant's, and a reseller's own. */

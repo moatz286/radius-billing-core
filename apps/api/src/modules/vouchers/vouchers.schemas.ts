@@ -58,3 +58,19 @@ export const deleteVouchersSchema = z
   .refine((v) => (v.codes === undefined) !== (v.expired === undefined), { path: ['codes'], message: 'Give either codes or expired' })
   .refine((v) => v.olderThanDays === undefined || v.expired, { path: ['olderThanDays'], message: 'olderThanDays goes with expired' });
 export type DeleteVouchers = z.infer<typeof deleteVouchersSchema>;
+
+export const listBatchesSchema = pageSchema.extend({ tenantId: z.uuid().optional() });
+export type ListBatches = z.infer<typeof listBatchesSchema>;
+
+/** More cards for an existing group: same plan, reseller and outlet. */
+export const addCardsSchema = z.object({
+  quantity: z.number().int().min(1).max(2000),
+  length: z.number().int().min(6).max(20).default(10),
+  charset: z.enum(['numeric', 'letters']).default('numeric'),
+  prefix: z.string().regex(/^[A-Z0-9]{0,6}$/, 'Up to 6 capital letters or digits').default(''),
+});
+export type AddCards = z.infer<typeof addCardsSchema>;
+
+/** Extra gigabytes for the cards of a group that nobody has used yet. */
+export const addDataSchema = z.object({ gigabytes: z.number().int().min(1).max(1000) });
+export type AddData = z.infer<typeof addDataSchema>;

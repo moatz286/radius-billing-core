@@ -2,12 +2,13 @@ import { Readable } from 'node:stream';
 import { Body, Controller, Get, Header, Param, Post, Query, Res, StreamableFile } from '@nestjs/common';
 import { CurrentUser } from '@nestjs/authentication';
 import { Can } from '@nestjs/authorization';
+import { z } from 'zod';
 import { Throttle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { AccessPolicy } from '../../common/access.policy.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { khartoumToday } from '../../common/khartoum.js';
-import { codeSchema, createBatchSchema, deleteVouchersSchema, exportVouchersSchema, importBatchSchema, listVouchersSchema, type CreateBatch, type DeleteVouchers, type ExportVouchers, type ImportBatch, type ListVouchers } from './vouchers.schemas.js';
+import { addCardsSchema, addDataSchema, listBatchesSchema, type AddCards, type AddData, type ListBatches, codeSchema, createBatchSchema, deleteVouchersSchema, exportVouchersSchema, importBatchSchema, listVouchersSchema, type CreateBatch, type DeleteVouchers, type ExportVouchers, type ImportBatch, type ListVouchers } from './vouchers.schemas.js';
 import { VouchersService } from './vouchers.service.js';
 import { Staff } from '../../common/staff.decorator.js';
 
@@ -19,6 +20,34 @@ export class VouchersController {
   @Post('voucher-batches')
   createBatch(@CurrentUser() user: AuthUser, @Body({ schema: createBatchSchema }) body: CreateBatch) {
     return this.vouchers.createBatch(user, body);
+  }
+
+  /** The groups of cards (batches), newest first, each with how many of its cards are in which state. */
+  @Can(AccessPolicy, 'seller')
+  @Get('voucher-batches')
+  listBatches(@CurrentUser() user: AuthUser, @Query({ schema: listBatchesSchema }) query: ListBatches) {
+    return this.vouchers.listBatches(user, query);
+  }
+
+  /** More cards in the same group. */
+  @Staff('vouchers.manage')
+  @Post('voucher-batches/:id/cards')
+  addCards(@CurrentUser() user: AuthUser, @Param('id', { schema: z.uuid() }) id: string, @Body({ schema: addCardsSchema }) body: AddCards) {
+    return this.vouchers.addToBatch(user, id, body);
+  }
+
+  /** Puts the group's never-sold cards back to brand new. Sold, used and finished cards are not touched. */
+  @Staff('vouchers.manage')
+  @Post('voucher-batches/:id/reset')
+  resetBatch(@CurrentUser() user: AuthUser, @Param('id', { schema: z.uuid() }) id: string) {
+    return this.vouchers.resetBatch(user, id);
+  }
+
+  /** Extra gigabytes for the group's cards that have not been used. Used cards are not touched. */
+  @Staff('vouchers.manage')
+  @Post('voucher-batches/:id/data')
+  addData(@CurrentUser() user: AuthUser, @Param('id', { schema: z.uuid() }) id: string, @Body({ schema: addDataSchema }) body: AddData) {
+    return this.vouchers.addDataToBatch(user, id, body);
   }
 
   /** Imports cards made in another system, keeping their codes. Codes that clash are skipped and listed with the reason. */
