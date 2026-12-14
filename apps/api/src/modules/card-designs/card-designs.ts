@@ -129,8 +129,8 @@ export class CardDesignsService {
 
 const idSchema = z.uuid();
 const HTML = 'text/html; charset=utf-8';
-// A printable page cannot run scripts or load anything but the provider's own https logo.
-const CSP = "default-src 'none'; img-src https:; style-src 'unsafe-inline'";
+// A printable page cannot run scripts or load anything but the provider's own https logo and uploaded picture.
+const CSP = "default-src 'none'; img-src https: data:; style-src 'unsafe-inline'";
 
 @Controller('card-designs')
 export class CardDesignsController {
