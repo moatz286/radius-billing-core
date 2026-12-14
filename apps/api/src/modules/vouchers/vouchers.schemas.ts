@@ -10,7 +10,9 @@ export const createBatchSchema = z.object({
   /** The sales outlet the cards are handed to; it belongs to the same reseller as the batch, or to the provider when there is none. */
   outletId: z.uuid().optional(),
   layout: z.enum(['A4', 'T58', 'T80']).default('A4'),
-  length: z.number().int().min(6).max(20).default(8),
+  length: z.number().int().min(6).max(20).default(10),
+  /** Digits only by default: cards are typed on a phone keypad. */
+  charset: z.enum(['numeric', 'letters']).default('numeric'),
   prefix: z.string().regex(/^[A-Z0-9]{0,6}$/, 'Up to 6 capital letters or digits').default(''),
 });
 export type CreateBatch = z.infer<typeof createBatchSchema>;

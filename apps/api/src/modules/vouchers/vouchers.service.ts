@@ -86,6 +86,7 @@ export class VouchersService {
         quantity: input.quantity,
         length: input.length,
         prefix: input.prefix,
+        charset: input.charset,
       });
       const ready = await tx.voucherBatch.update({ where: { id: batch.id }, data: { status: 'READY' } });
       await this.audit.record(

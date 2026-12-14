@@ -44,6 +44,9 @@ describe('generateCode(s)', () => {
     expect(c.startsWith('WF')).toBe(true);
     expect(c.slice(2).split('').every((ch) => CODE_ALPHABET.includes(ch))).toBe(true);
   });
+  it('makes digits-only codes on request', () => {
+    expect(generateCodes(200, { length: 10, charset: 'numeric' }).every((c) => /^\d{10}$/.test(c))).toBe(true);
+  });
   it('never uses look-alike characters', () => {
     for (const bad of '01OILSZ5') expect(CODE_ALPHABET).not.toContain(bad);
   });

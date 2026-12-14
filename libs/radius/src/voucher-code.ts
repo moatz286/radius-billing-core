@@ -3,18 +3,24 @@ import { randomInt } from 'node:crypto';
 /** No 0/O, 1/I/L, 5/S, 2/Z: a printed code must survive being read aloud and typed on a phone. */
 export const CODE_ALPHABET = 'ABCDEFGHJKMNPQRTUVWXY346789';
 
+/** Digits only, for cards that are typed on a phone keypad. 0 and 1 are kept: a number is not confused with a letter. */
+export const NUMERIC_ALPHABET = '0123456789';
+
 export interface CodeOptions {
-  /** Characters after the prefix. 8 gives 27^8 ≈ 2.8e11 codes. */
+  /** Characters after the prefix. 8 gives 27^8 ≈ 2.8e11 codes (letters) or 1e8 (digits). */
   length?: number;
   prefix?: string;
+  /** `numeric` makes the part after the prefix digits only. Default `letters` (the unambiguous letters and digits). */
+  charset?: 'letters' | 'numeric';
 }
 
 /** One random code from the system's secure random source. */
-export function generateCode({ length = 8, prefix = '' }: CodeOptions = {}): string {
+export function generateCode({ length = 8, prefix = '', charset = 'letters' }: CodeOptions = {}): string {
   if (!Number.isInteger(length) || length < 6 || length > 20) throw new RangeError('length must be an integer from 6 to 20');
   if (!/^[A-Z0-9]{0,6}$/.test(prefix)) throw new RangeError('prefix must be up to 6 capital letters or digits');
+  const alphabet = charset === 'numeric' ? NUMERIC_ALPHABET : CODE_ALPHABET;
   let code = prefix;
-  for (let i = 0; i < length; i++) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
+  for (let i = 0; i < length; i++) code += alphabet[randomInt(alphabet.length)];
   return code;
 }
 
