@@ -1,5 +1,5 @@
 import { Readable } from 'node:stream';
-import { Body, Controller, Get, Header, Param, Post, Query, Res, StreamableFile } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Header, Param, Post, Query, Res, StreamableFile } from '@nestjs/common';
 import { CurrentUser } from '@nestjs/authentication';
 import { Can } from '@nestjs/authorization';
 import { z } from 'zod';
@@ -41,6 +41,14 @@ export class VouchersController {
   @Post('voucher-batches/:id/reset')
   resetBatch(@CurrentUser() user: AuthUser, @Param('id', { schema: z.uuid() }) id: string) {
     return this.vouchers.resetBatch(user, id);
+  }
+
+  /** Deletes the group's finished and never-sold cards, and the group itself when none is left. Sold and in-use cards stay. */
+  @Staff('vouchers.manage')
+  @Delete('voucher-batches/:id')
+  @HttpCode(200)
+  deleteBatch(@CurrentUser() user: AuthUser, @Param('id', { schema: z.uuid() }) id: string) {
+    return this.vouchers.deleteBatch(user, id);
   }
 
   /** Extra gigabytes for the group's cards that have not been used. Used cards are not touched. */

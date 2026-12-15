@@ -401,6 +401,30 @@ export class VouchersService {
   }
 
   /**
+   * Deletes a group: every card in it that is finished or was never handed out goes (login removed, row kept as the record, usage kept).
+   * A card that is sold or in use is never deleted: the group stays with those cards, and `skipped` says how many. When no card is
+   * left, the group itself is removed.
+   */
+  async deleteBatch(user: AuthUser, id: string) {
+    if (user.role === 'RESELLER') throw new BadRequestException('Resellers cannot delete a group');
+    const batch = await this.findBatch(user, id);
+    return this.db.$transaction(async (tx) => {
+      const all = await tx.voucher.findMany({ where: { batchId: id, deletedAt: null } });
+      const finished = (v: Voucher) => v.status === 'EXPIRED' || v.status === 'DEPLETED' || v.status === 'REFUNDED';
+      const never = (v: Voucher) => (v.status === 'UNUSED' || v.status === 'DISABLED') && v.soldAt === null && v.activatedAt === null;
+      const ok = all.filter((v) => finished(v) || never(v));
+      if (ok.length > 0) {
+        await tx.voucher.updateMany({ where: { id: { in: ok.map((v) => v.id) }, deletedAt: null }, data: { deletedAt: new Date(), deletedBy: user.id } });
+        await deprovisionVouchers(tx, ok.map((v) => v.username));
+      }
+      const skipped = all.length - ok.length;
+      if (skipped === 0) await tx.voucherBatch.delete({ where: { id } });
+      await this.audit.record({ tenantId: batch.tenantId, actor: user.id, action: 'voucher-batch.delete', entity: 'VoucherBatch', entityId: id, meta: { deleted: ok.length, skipped, groupRemoved: skipped === 0 } }, tx);
+      return { id, deleted: ok.length, skipped, groupRemoved: skipped === 0 };
+    });
+  }
+
+  /**
    * Extra gigabytes for the cards nobody has used yet (never activated, whether or not handed out). The card's cap is the plan's; the
    * extra is taken off what it has used, the way a subscriber's add-on is, so a card in use or finished is never changed.
    */
