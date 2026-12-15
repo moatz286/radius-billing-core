@@ -20,3 +20,13 @@ describe('card designs', () => {
       expect(() => designConfigSchema.parse({ backgroundImage: bad })).toThrow();
   });
 });
+
+describe('small cards', () => {
+  it('shrink the code to fit the card width', () => {
+    const config = designConfigSchema.parse({ cardWidthMm: 18, cardHeightMm: 10, codeFontPt: 16 });
+    const html = renderCards({ layout: 'A4', config, plan: { name: 'x', price: '1', validitySeconds: 1, dataMiB: null, uptimeSeconds: null, downKbps: null, upKbps: null }, codes: ['1234567890'], title: 't' } as never);
+    const pt = Number(/\.code \{[^}]*font-size: ([\d.]+)pt/.exec(html)![1]);
+    expect(pt).toBeLessThan(8);
+    expect(pt).toBeGreaterThan(4);
+  });
+});

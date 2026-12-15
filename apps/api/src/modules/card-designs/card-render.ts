@@ -78,17 +78,21 @@ export function renderCards(o: { layout: Layout; config: DesignConfig; plan: Car
   const cardW = thermal ? pageW - 4 : c.cardWidthMm;
   const lines = details(o.plan, c);
   const bg = c.backgroundImage ? `background-image: url("${c.backgroundImage}"); background-size: 100% 100%; background-repeat: no-repeat;` : '';
+  // A small card shrinks its code to fit the width instead of cutting it off (a monospace digit is about 0.66 em wide with the spacing).
+  const padMm = cardW < 30 ? 1 : 2.5;
+  const longest = Math.max(1, ...o.codes.map((x) => x.length));
+  const codePt = Math.min(c.codeFontPt, Math.floor((((cardW - 2 * padMm - 0.8) * 72) / 25.4 / (0.66 * longest)) * 10) / 10);
   const card = (code: string) => `<div class="card">${c.logoUrl ? `<img class="logo" src="${esc(c.logoUrl)}" alt="">` : ''}${c.title ? `<div class="title">${esc(c.title)}</div>` : ''}<div class="label">${esc(c.codeLabel)}</div><div class="code">${esc(code)}</div>${lines.length ? `<div class="info">${lines.map((l) => `<span>${esc(l)}</span>`).join('')}</div>` : ''}${c.footer ? `<div class="footer">${esc(c.footer)}</div>` : ''}</div>`;
   const css = `
 @page { ${thermal ? `size: ${pageW}mm auto; margin: 0` : 'size: A4; margin: 8mm'} }
 * { box-sizing: border-box }
 body { margin: 0; font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif; color: ${c.textColor} }
 .sheet { display: ${thermal ? 'block' : 'grid'}; ${thermal ? `padding: 2mm; width: ${pageW}mm` : `grid-template-columns: repeat(${c.columns}, ${cardW}mm); gap: ${c.gapMm}mm; justify-content: start`} }
-.card { width: ${cardW}mm; ${thermal ? '' : `height: ${c.cardHeightMm}mm;`} ${thermal ? 'margin-bottom: 2mm;' : ''} padding: 2.5mm; background-color: ${c.backgroundColor}; ${bg} ${c.border ? `border: 0.3mm solid ${c.accentColor};` : ''} border-radius: ${c.radiusMm}mm; overflow: hidden; break-inside: avoid; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center }
+.card { width: ${cardW}mm; ${thermal ? '' : `height: ${c.cardHeightMm}mm;`} ${thermal ? 'margin-bottom: 2mm;' : ''} padding: ${padMm}mm; background-color: ${c.backgroundColor}; ${bg} ${c.border ? `border: 0.3mm solid ${c.accentColor};` : ''} border-radius: ${c.radiusMm}mm; overflow: hidden; break-inside: avoid; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center }
 .logo { max-height: 8mm; max-width: 80%; margin-bottom: 1mm }
 .title { font-weight: 700; font-size: 10pt; color: ${c.accentColor} }
 .label { font-size: 7pt; opacity: .7; margin-top: 1mm }
-.code { font-family: ui-monospace, Menlo, Consolas, monospace; font-weight: 700; font-size: ${c.codeFontPt}pt; letter-spacing: .06em; direction: ltr; word-break: break-all }
+.code { font-family: ui-monospace, Menlo, Consolas, monospace; font-weight: 700; font-size: ${codePt}pt; letter-spacing: .06em; direction: ltr; word-break: break-all }
 .info { display: flex; flex-wrap: wrap; gap: 0 2.5mm; justify-content: center; font-size: 8pt; margin-top: 1.5mm }
 .footer { font-size: 7pt; opacity: .75; margin-top: 1.5mm }
 @media screen { body { background: #eee; padding: 6mm } .card { box-shadow: 0 0 2px #0004 } }`;
