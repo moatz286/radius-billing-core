@@ -1,5 +1,6 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage } from 'pdf-lib';
-import { details, type CardPlan, type DesignConfig, type Layout } from './card-render.js';
+import { qrMatrix } from './card-qr.js';
+import { details, qrSizeMm, type CardPlan, type DesignConfig, type Layout } from './card-render.js';
 
 const MM = 72 / 25.4;
 const hex = (h: string) => rgb(parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255);
@@ -54,11 +55,21 @@ export async function renderCardsPdf(o: { layout: Layout; config: DesignConfig; 
   const rowsPerPage = Math.max(1, Math.floor((pageH - margin * 2 + gap) / (cardH + gap)));
   const perPage = thermal ? o.codes.length : across * rowsPerPage;
 
+  const qrMm = qrSizeMm(c, thermal, cardW / MM);
   const card = (page: ReturnType<PDFDocument['addPage']>, x: number, yTop: number, code: string) => {
     const y = yTop - cardH;
     page.drawRectangle({ x, y, width: cardW, height: cardH, color: hex(c.backgroundColor), ...(c.border ? { borderColor: hex(c.accentColor), borderWidth: 0.3 * MM } : {}) });
     if (bg) page.drawImage(bg, { x, y, width: cardW, height: cardH });
     if (c.border) page.drawRectangle({ x, y, width: cardW, height: cardH, borderColor: hex(c.accentColor), borderWidth: 0.3 * MM });
+    if (qrMm) {
+      const m = qrMatrix(code);
+      const side = qrMm * MM;
+      const cell = side / m.length;
+      const qx = thermal ? x + (cardW - side) / 2 : x + cardW - side - 1.5 * MM;
+      const qy = thermal ? y + 1 * MM : y + 1.5 * MM;
+      page.drawRectangle({ x: qx - 0.4 * MM, y: qy - 0.4 * MM, width: side + 0.8 * MM, height: side + 0.8 * MM, color: rgb(1, 1, 1) });
+      m.forEach((row, r) => row.forEach((on, k) => on && page.drawRectangle({ x: qx + k * cell, y: qy + (m.length - 1 - r) * cell, width: cell + 0.05, height: cell + 0.05, color: rgb(0, 0, 0) })));
+    }
     const text = hex(c.textColor);
     const centred = (s: string, f: PDFFont, size: number, atY: number, color = text) => {
       const w = f.widthOfTextAtSize(s, size);

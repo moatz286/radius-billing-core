@@ -105,6 +105,16 @@ describe.skipIf(!TEST_DB_URL)('card print designs', () => {
     expect(html).toContain('size: 58mm auto'); // the design's layout wins
   });
 
+  it('uses the design made for the batch\'s plan before the default, and prints a QR code when the design asks', async () => {
+    await design({ name: 'Default for all', isDefault: true, config: { title: 'FOR-EVERYONE' } });
+    await design({ name: 'Made for CRD', config: { title: 'FOR-CRD-ONLY', showQr: true, cardWidthMm: 60, cardHeightMm: 35, forPlanId: plan.id } });
+    const s = await sell(admin.token, 1);
+    const html = (await page(`/batches/${s.batchId}/print`)).data.toString();
+    expect(html).toContain('FOR-CRD-ONLY');
+    expect(html).not.toContain('FOR-EVERYONE');
+    expect(html).toContain('<svg class="qr"');
+  });
+
   it('prints only a batch the caller may see, and only with the provider\'s own design', async () => {
     const mine = await sell(r.token, 2);
     const theirs = await sell(admin.token, 1);

@@ -1,3 +1,4 @@
+import { MIN_QR_MM, qrSvg } from './card-qr.js';
 import { z } from 'zod';
 
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'A colour like #0b5ed7');
@@ -28,6 +29,10 @@ export const designConfigSchema = z.object({
   currency: z.string().trim().max(8).default(''),
   codeFontPt: z.number().min(8).max(40).default(16),
   border: z.boolean().default(true),
+  /** Print a QR code of the card's code in the corner, when the card is big enough for it to scan. */
+  showQr: z.boolean().default(false),
+  /** Use this design for the cards of one plan, when no design is chosen. */
+  forPlanId: z.uuid().nullable().default(null),
   radiusMm: z.number().min(0).max(10).default(2),
 });
 export type DesignConfig = z.infer<typeof designConfigSchema>;
@@ -71,6 +76,13 @@ export function details(plan: CardPlan, c: DesignConfig): string[] {
  * A printable page of cards: plain HTML and CSS, sized in millimetres, that a browser prints or saves as PDF. Everything that came from
  * a person or the database is escaped; colours and sizes are validated numbers and hex values.
  */
+/** Size of the QR code on a card, in mm; 0 when the card is too small for one that scans. */
+export function qrSizeMm(c: DesignConfig, thermal: boolean, cardW: number): number {
+  if (!c.showQr) return 0;
+  const mm = thermal ? Math.min(16, cardW * 0.4) : Math.min(c.cardHeightMm * 0.45, cardW * 0.35, 20);
+  return mm >= MIN_QR_MM ? Math.floor(mm * 10) / 10 : 0;
+}
+
 export function renderCards(o: { layout: Layout; config: DesignConfig; plan: CardPlan; codes: string[]; title: string }): string {
   const c = o.config;
   const thermal = o.layout !== 'A4';
@@ -82,18 +94,21 @@ export function renderCards(o: { layout: Layout; config: DesignConfig; plan: Car
   const padMm = cardW < 30 ? 1 : 2.5;
   const longest = Math.max(1, ...o.codes.map((x) => x.length));
   const codePt = Math.min(c.codeFontPt, Math.floor((((cardW - 2 * padMm - 0.8) * 72) / 25.4 / (0.66 * longest)) * 10) / 10);
-  const card = (code: string) => `<div class="card">${c.logoUrl ? `<img class="logo" src="${esc(c.logoUrl)}" alt="">` : ''}${c.title ? `<div class="title">${esc(c.title)}</div>` : ''}<div class="label">${esc(c.codeLabel)}</div><div class="code">${esc(code)}</div>${lines.length ? `<div class="info">${lines.map((l) => `<span>${esc(l)}</span>`).join('')}</div>` : ''}${c.footer ? `<div class="footer">${esc(c.footer)}</div>` : ''}</div>`;
+  const qrMm = qrSizeMm(c, thermal, cardW);
+  const qr = (code: string) => (qrMm ? qrSvg(code, qrMm) : '');
+  const card = (code: string) => `<div class="card">${c.logoUrl ? `<img class="logo" src="${esc(c.logoUrl)}" alt="">` : ''}${c.title ? `<div class="title">${esc(c.title)}</div>` : ''}<div class="label">${esc(c.codeLabel)}</div><div class="code">${esc(code)}</div>${lines.length ? `<div class="info">${lines.map((l) => `<span>${esc(l)}</span>`).join('')}</div>` : ''}${c.footer ? `<div class="footer">${esc(c.footer)}</div>` : ''}${qr(code)}</div>`;
   const css = `
 @page { ${thermal ? `size: ${pageW}mm auto; margin: 0` : 'size: A4; margin: 8mm'} }
 * { box-sizing: border-box }
 body { margin: 0; font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif; color: ${c.textColor} }
 .sheet { display: ${thermal ? 'block' : 'grid'}; ${thermal ? `padding: 2mm; width: ${pageW}mm` : `grid-template-columns: repeat(${c.columns}, ${cardW}mm); gap: ${c.gapMm}mm; justify-content: start`} }
-.card { width: ${cardW}mm; ${thermal ? '' : `height: ${c.cardHeightMm}mm;`} ${thermal ? 'margin-bottom: 2mm;' : ''} padding: ${padMm}mm; background-color: ${c.backgroundColor}; ${bg} ${c.border ? `border: 0.3mm solid ${c.accentColor};` : ''} border-radius: ${c.radiusMm}mm; overflow: hidden; break-inside: avoid; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center }
+.card { width: ${cardW}mm; ${thermal ? '' : `height: ${c.cardHeightMm}mm;`} ${thermal ? 'margin-bottom: 2mm;' : ''} padding: ${padMm}mm; background-color: ${c.backgroundColor}; ${bg} ${c.border ? `border: 0.3mm solid ${c.accentColor};` : ''} border-radius: ${c.radiusMm}mm; overflow: hidden; position: relative; break-inside: avoid; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center }
 .logo { max-height: 8mm; max-width: 80%; margin-bottom: 1mm }
 .title { font-weight: 700; font-size: 10pt; color: ${c.accentColor} }
 .label { font-size: 7pt; opacity: .7; margin-top: 1mm }
 .code { font-family: ui-monospace, Menlo, Consolas, monospace; font-weight: 700; font-size: ${codePt}pt; letter-spacing: .06em; direction: ltr; word-break: break-all }
 .info { display: flex; flex-wrap: wrap; gap: 0 2.5mm; justify-content: center; font-size: 8pt; margin-top: 1.5mm }
+.qr { ${thermal ? 'margin-top: 1.5mm' : 'position: absolute; right: 1.5mm; bottom: 1.5mm'}; background: #fff; padding: 0.4mm }
 .footer { font-size: 7pt; opacity: .75; margin-top: 1.5mm }
 @media screen { body { background: #eee; padding: 6mm } .card { box-shadow: 0 0 2px #0004 } }`;
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(o.title)}</title><style>${css}</style></head><body><div class="sheet">${o.codes.map(card).join('')}</div></body></html>`;

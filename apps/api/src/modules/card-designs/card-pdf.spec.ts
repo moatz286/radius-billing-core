@@ -23,4 +23,10 @@ describe('cards as a PDF', () => {
     expect(roll.getPage(0).getWidth()).toBeCloseTo((80 * 72) / 25.4, 0);
     expect((await PDFDocument.load(await renderCardsPdf({ layout: 'A4', config, plan, codes: [], title: 'x' }))).getPageCount()).toBe(1);
   });
+  it('draws a QR code on cards that are big enough', async () => {
+    const config = designConfigSchema.parse({ showQr: true, cardWidthMm: 60, cardHeightMm: 35, columns: 3 });
+    const withQr = await renderCardsPdf({ layout: 'A4', config, plan, codes: codes(3), title: 'x' });
+    const without = await renderCardsPdf({ layout: 'A4', config: { ...config, showQr: false }, plan, codes: codes(3), title: 'x' });
+    expect(withQr.length).toBeGreaterThan(without.length);
+  });
 });

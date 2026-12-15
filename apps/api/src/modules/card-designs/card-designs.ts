@@ -118,11 +118,17 @@ export class CardDesignsService {
     return renderCardsPdf(await this.loadBatch(user, batchId, q));
   }
 
+  private async designForPlan(tenantId: string, planId: string) {
+    const all = await this.db.cardDesign.findMany({ where: { tenantId }, orderBy: [{ isDefault: 'desc' }, { name: 'asc' }] });
+    return all.find((d) => designConfigSchema.safeParse(d.config).data?.forPlanId === planId) ?? all.find((d) => d.isDefault) ?? null;
+  }
+
   private async loadBatch(user: AuthUser, batchId: string, q: PrintQuery) {
     const own = resellerScope(user);
     const batch = await this.db.voucherBatch.findFirst({ where: { id: batchId, ...tenantWhere(user), ...(own ? { resellerId: own } : {}) } });
     if (!batch) throw new NotFoundException('Batch not found');
-    const design = q.designId ? await this.db.cardDesign.findFirst({ where: { id: q.designId, tenantId: batch.tenantId } }) : await this.db.cardDesign.findFirst({ where: { tenantId: batch.tenantId, isDefault: true } });
+    // The design asked for; else one made for this plan; else the provider's default; else a plain one.
+    const design = q.designId ? await this.db.cardDesign.findFirst({ where: { id: q.designId, tenantId: batch.tenantId } }) : await this.designForPlan(batch.tenantId, batch.planId);
     if (q.designId && !design) throw new NotFoundException('Design not found');
     const [plan, vouchers] = await Promise.all([
       this.db.plan.findUniqueOrThrow({ where: { id: batch.planId } }),

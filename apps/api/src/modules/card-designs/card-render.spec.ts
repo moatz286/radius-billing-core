@@ -30,3 +30,14 @@ describe('small cards', () => {
     expect(pt).toBeGreaterThan(4);
   });
 });
+
+describe('QR code on a card', () => {
+  const p = { name: 'x', price: '1', validitySeconds: 1, dataMiB: null, uptimeSeconds: null, downKbps: null, upKbps: null };
+  it('is drawn when asked and the card is big enough, and left out when too small to scan', () => {
+    const big = renderCards({ layout: 'A4', config: designConfigSchema.parse({ showQr: true, cardWidthMm: 60, cardHeightMm: 35 }), plan: p, codes: ['1234567890'], title: 't' } as never);
+    expect(big).toContain('<svg class="qr"');
+    const small = renderCards({ layout: 'A4', config: designConfigSchema.parse({ showQr: true, cardWidthMm: 30, cardHeightMm: 12 }), plan: p, codes: ['1234567890'], title: 't' } as never);
+    expect(small).not.toContain('<svg class="qr"');
+    expect(renderCards({ layout: 'A4', config: designConfigSchema.parse({}), plan: p, codes: ['1'], title: 't' } as never)).not.toContain('<svg class="qr"');
+  });
+});
