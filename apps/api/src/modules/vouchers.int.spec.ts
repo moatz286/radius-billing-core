@@ -92,9 +92,9 @@ describe.skipIf(!TEST_DB_URL)('voucher list names and CSV export', () => {
     });
 
     it('takes the same filters as the list and finds the same vouchers', async () => {
-      const a = await batch(adminA.token, { planId: daily.id, resellerId: kiosk.id, prefix: '55', quantity: 5 });
+      const a = await batch(adminA.token, { planId: daily.id, resellerId: kiosk.id, prefix: '550055', quantity: 5 });
       await t.call('POST', `/vouchers/${a.body.codes[0]}/disable`, { token: adminA.token });
-      for (const q of [`status=DISABLED`, `planId=${daily.id}`, `batchId=${a.body.id}`, `resellerId=${kiosk.id}`, `q=55`, `status=UNUSED&q=55&planId=${daily.id}`]) {
+      for (const q of [`status=DISABLED`, `planId=${daily.id}`, `batchId=${a.body.id}`, `resellerId=${kiosk.id}`, `q=550055`, `status=UNUSED&q=550055&planId=${daily.id}`]) {
         const listed = (await t.call('GET', `/vouchers?limit=200&${q}`, { token: adminA.token })).body.items.map((v: any) => v.code).sort();
         const exported = rows((await exportCsv(await admin(), `?${q}`)).text).slice(1).map((x) => x[0]).sort();
         expect(exported, q).toEqual(listed);
