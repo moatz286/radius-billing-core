@@ -86,7 +86,19 @@ export async function renderCardsPdf(o: { layout: Layout; config: DesignConfig; 
     if (title && fit.show.title) stack.push({ key: 'title', s: title, f: bold, size: Math.min(10, size), color: hex(c.accentColor) });
     if (label && fit.show.label) stack.push({ s: label, f: font, size: Math.min(7, size * 0.6), color: text });
     stack.push({ key: 'code', s: code, f: mono, size, color: text });
-    if (lines.length && fit.show.info) stack.push({ key: 'info', s: lines.join('  ·  '), f: font, size: Math.min(8, size * 0.6), color: text });
+    if (lines.length && fit.show.info) {
+      const infoSize = Math.min(8, size * 0.6);
+      const sep = '  ·  ';
+      // Fill each line with as many details as fit, then start another, so nothing is cut off (a hand-placed block stays one line).
+      const rows: string[] = [];
+      for (const part of lines) {
+        const last = rows[rows.length - 1];
+        if (last !== undefined && !c.positions.info && font.widthOfTextAtSize(last + sep + part, infoSize) <= cardW - reserve - 3 * MM) rows[rows.length - 1] = last + sep + part;
+        else if (last !== undefined && c.positions.info) rows[rows.length - 1] = last + sep + part;
+        else rows.push(part);
+      }
+      for (const row of rows) stack.push({ key: 'info', s: row, f: font, size: infoSize, color: text });
+    }
     if (footer && fit.show.footer) stack.push({ s: footer, f: font, size: Math.min(7, size * 0.5), color: text });
     // A part the design places by hand is drawn where it was put; the rest stack in the middle.
     const placed = thermal ? [] : stack.filter((l) => l.key && c.positions[l.key]);
