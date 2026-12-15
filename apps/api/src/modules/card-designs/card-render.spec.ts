@@ -67,3 +67,22 @@ describe('QR code and text do not overlap', () => {
     expect(withQr).toMatch(/\.card \{[^}]*padding: 2\.5mm [12]\d(\.\d+)?mm 2\.5mm 2\.5mm/);
   });
 });
+
+describe('what fits on a small card', () => {
+  const p = { name: 'Claude test 2GB', price: '1.00', validitySeconds: 86_400, dataMiB: null, uptimeSeconds: null, downKbps: null, upKbps: null };
+  const html = (cfg: object) => renderCards({ layout: 'A4', config: designConfigSchema.parse(cfg), plan: p, codes: ['4829165037'], title: 't' } as never);
+  it('keeps the code and drops the extra text on an 18 x 10 mm card', () => {
+    const h = html({ cardWidthMm: 18, cardHeightMm: 10, title: 'Net', footer: 'Thanks' });
+    expect(h).toContain('4829165037');
+    expect(h).not.toContain('Claude test 2GB');
+    expect(h).not.toContain('Thanks');
+  });
+  it('shows everything on a card with room', () => {
+    const h = html({ cardWidthMm: 62, cardHeightMm: 38, title: 'Net', footer: 'Thanks' });
+    for (const s of ['4829165037', 'Claude test 2GB', 'Thanks', 'Net', 'Code']) expect(h).toContain(s);
+  });
+  it('keeps a part the designer placed by hand even on a small card', () => {
+    const h = html({ cardWidthMm: 18, cardHeightMm: 10, title: 'Net', positions: { title: { x: 50, y: 20 } } });
+    expect(h).toContain('>Net<');
+  });
+});

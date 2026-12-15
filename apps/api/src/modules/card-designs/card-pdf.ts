@@ -1,6 +1,6 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage } from 'pdf-lib';
 import { qrMatrix } from './card-qr.js';
-import { details, qrSizeMm, type CardPlan, type Part, type DesignConfig, type Layout } from './card-render.js';
+import { details, fitCard, qrSizeMm, type CardPlan, type Part, type DesignConfig, type Layout } from './card-render.js';
 
 const MM = 72 / 25.4;
 const hex = (h: string) => rgb(parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255);
@@ -56,6 +56,7 @@ export async function renderCardsPdf(o: { layout: Layout; config: DesignConfig; 
   const perPage = thermal ? o.codes.length : across * rowsPerPage;
 
   const qrMm = qrSizeMm(c, thermal, cardW / MM);
+  const fit = fitCard(c, thermal, cardW / MM, lines, Math.max(1, ...o.codes.map((x) => x.length)), false);
   const reserve = qrMm && !thermal && !c.positions.qr ? (qrMm + 2.5) * MM : 0; // the strip the QR code takes; text stays out of it
   const card = (page: ReturnType<PDFDocument['addPage']>, x: number, yTop: number, code: string) => {
     const y = yTop - cardH;
@@ -79,14 +80,14 @@ export async function renderCardsPdf(o: { layout: Layout; config: DesignConfig; 
       page.drawText(s, { x: x + (cardW - reserve - w) / 2, y: atY, size, font: f, color });
     };
     // Shrink the code until it fits the card's width, so a small card never cuts it off.
-    let size = c.codeFontPt;
-    while (size > 4 && mono.widthOfTextAtSize(code, size) > cardW - reserve - 2 * MM) size -= 0.5;
+    let size = Math.min(c.codeFontPt, fit.codePt);
+    while (size > 3 && mono.widthOfTextAtSize(code, size) > cardW - reserve - 2 * MM) size -= 0.5;
     const stack: { key?: Part; s: string; f: PDFFont; size: number; color: ReturnType<typeof hex> }[] = [];
-    if (title) stack.push({ key: 'title', s: title, f: bold, size: Math.min(10, size), color: hex(c.accentColor) });
-    if (label) stack.push({ s: label, f: font, size: Math.min(7, size * 0.6), color: text });
+    if (title && fit.show.title) stack.push({ key: 'title', s: title, f: bold, size: Math.min(10, size), color: hex(c.accentColor) });
+    if (label && fit.show.label) stack.push({ s: label, f: font, size: Math.min(7, size * 0.6), color: text });
     stack.push({ key: 'code', s: code, f: mono, size, color: text });
-    if (lines.length) stack.push({ key: 'info', s: lines.join('  ·  '), f: font, size: Math.min(8, size * 0.6), color: text });
-    if (footer) stack.push({ s: footer, f: font, size: Math.min(7, size * 0.5), color: text });
+    if (lines.length && fit.show.info) stack.push({ key: 'info', s: lines.join('  ·  '), f: font, size: Math.min(8, size * 0.6), color: text });
+    if (footer && fit.show.footer) stack.push({ s: footer, f: font, size: Math.min(7, size * 0.5), color: text });
     // A part the design places by hand is drawn where it was put; the rest stack in the middle.
     const placed = thermal ? [] : stack.filter((l) => l.key && c.positions[l.key]);
     for (const l of placed) {

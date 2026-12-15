@@ -91,6 +91,50 @@ export function qrSizeMm(c: DesignConfig, thermal: boolean, cardW: number): numb
   return mm >= MIN_QR_MM ? Math.floor(mm * 10) / 10 : 0;
 }
 
+export interface CardFit {
+  padMm: number;
+  reserveMm: number;
+  codePt: number;
+  /** Which optional parts of the centred stack fit. The code itself always prints. */
+  show: { logo: boolean; title: boolean; label: boolean; info: boolean; footer: boolean };
+}
+
+/**
+ * What fits on one A4 card. The code is never cut: its size follows the card's width and height. The other parts of the centred stack
+ * are dropped, least useful first (footer, the "Code" label, the plan details, the title, the logo), until the stack fits the card's
+ * height. A part the designer placed by hand floats on its own and does not take room in the stack. A roll's card grows, so all show.
+ */
+export function fitCard(c: DesignConfig, thermal: boolean, cardW: number, lines: string[], longestCode: number, hasLogo: boolean): CardFit {
+  const padMm = cardW < 30 ? 1 : 2.5;
+  const qrMm = qrSizeMm(c, thermal, cardW);
+  const reserveMm = qrMm && !thermal && !c.positions.qr ? qrMm + 2.5 : 0;
+  const widthMm = cardW - 2 * padMm - reserveMm;
+  const byWidth = Math.floor((((widthMm - 0.8) * 72) / 25.4 / (0.66 * longestCode)) * 10) / 10;
+  const want = { logo: hasLogo, title: !!c.title, label: !!c.codeLabel, info: lines.length > 0, footer: !!c.footer };
+  const free = (k: 'title' | 'info') => !thermal && !!c.positions[k];
+  const show = { ...want };
+  if (thermal) return { padMm, reserveMm, codePt: Math.min(c.codeFontPt, byWidth), show };
+  const pt = (mm: number) => (mm * 72) / 25.4;
+  const availPt = pt(c.cardHeightMm - 2 * padMm);
+  const codePt = Math.min(c.codeFontPt, byWidth, Math.floor((availPt / 1.25) * 10) / 10);
+  const textW = pt(widthMm);
+  const infoLines = Math.max(1, Math.ceil((lines.reduce((n, l) => n + l.length * 8 * 0.52, 0) + (lines.length - 1) * pt(2.5)) / textW));
+  const height = () =>
+    codePt * 1.25 +
+    (show.logo ? pt(9) : 0) +
+    (show.title && !free('title') ? 12.5 : 0) +
+    (show.label ? 7 * 1.25 + pt(1) : 0) +
+    (show.info && !free('info') ? infoLines * 10 + pt(1.5) : 0) +
+    (show.footer ? 7 * 1.25 + pt(1.5) : 0);
+  for (const k of ['footer', 'label', 'info', 'title', 'logo'] as const) {
+    if (height() <= availPt) break;
+    show[k] = false;
+  }
+  if (free('title')) show.title = want.title;
+  if (free('info')) show.info = want.info;
+  return { padMm, reserveMm, codePt, show };
+}
+
 export function renderCards(o: { layout: Layout; config: DesignConfig; plan: CardPlan; codes: string[]; title: string }): string {
   const c = o.config;
   const thermal = o.layout !== 'A4';
@@ -98,19 +142,16 @@ export function renderCards(o: { layout: Layout; config: DesignConfig; plan: Car
   const cardW = thermal ? pageW - 4 : c.cardWidthMm;
   const lines = details(o.plan, c);
   const bg = c.backgroundImage ? `background-image: url("${c.backgroundImage}"); background-size: 100% 100%; background-repeat: no-repeat;` : '';
-  // A small card shrinks its code to fit the width instead of cutting it off (a monospace digit is about 0.66 em wide with the spacing).
-  const padMm = cardW < 30 ? 1 : 2.5;
-  const qrMm = qrSizeMm(c, thermal, cardW);
-  // A QR code in its corner takes a strip of the card; the text keeps to the rest so the two never overlap.
-  const reserveMm = qrMm && !thermal && !c.positions.qr ? qrMm + 2.5 : 0;
+  // A small card shrinks its code to fit and drops the optional text that does not fit, so the code is never cut off.
   const longest = Math.max(1, ...o.codes.map((x) => x.length));
-  const codePt = Math.min(c.codeFontPt, Math.floor((((cardW - 2 * padMm - reserveMm - 0.8) * 72) / 25.4 / (0.66 * longest)) * 10) / 10);
+  const { padMm, reserveMm, codePt, show } = fitCard(c, thermal, cardW, lines, longest, !!c.logoUrl);
+  const qrMm = qrSizeMm(c, thermal, cardW);
   const at = (k: Part) => {
     const pt = thermal ? undefined : c.positions[k];
     return pt ? ` style="position: absolute; right: auto; bottom: auto; left: ${pt.x}%; top: ${pt.y}%; transform: translate(-50%, -50%); width: max-content; max-width: 96%; margin: 0"` : '';
   };
   const qr = (code: string) => (qrMm ? qrSvg(code, qrMm).replace('<svg class="qr"', `<svg class="qr"${at('qr')}`) : '');
-  const card = (code: string) => `<div class="card">${c.logoUrl ? `<img class="logo" src="${esc(c.logoUrl)}" alt="">` : ''}${c.title ? `<div class="title"${at('title')}>${esc(c.title)}</div>` : ''}<div class="label">${esc(c.codeLabel)}</div><div class="code"${at('code')}>${esc(code)}</div>${lines.length ? `<div class="info"${at('info')}>${lines.map((l) => `<span>${esc(l)}</span>`).join('')}</div>` : ''}${c.footer ? `<div class="footer">${esc(c.footer)}</div>` : ''}${qr(code)}</div>`;
+  const card = (code: string) => `<div class="card">${c.logoUrl && show.logo ? `<img class="logo" src="${esc(c.logoUrl)}" alt="">` : ''}${c.title && show.title ? `<div class="title"${at('title')}>${esc(c.title)}</div>` : ''}${show.label ? `<div class="label">${esc(c.codeLabel)}</div>` : ''}<div class="code"${at('code')}>${esc(code)}</div>${lines.length && show.info ? `<div class="info"${at('info')}>${lines.map((l) => `<span>${esc(l)}</span>`).join('')}</div>` : ''}${c.footer && show.footer ? `<div class="footer">${esc(c.footer)}</div>` : ''}${qr(code)}</div>`;
   const css = `
 @page { ${thermal ? `size: ${pageW}mm auto; margin: 0` : 'size: A4; margin: 8mm'} }
 * { box-sizing: border-box }
