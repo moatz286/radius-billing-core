@@ -69,7 +69,7 @@ describe.skipIf(!TEST_DB_URL)('card print designs', () => {
     expect(res.type).toContain('text/html');
     expect(res.headers.get('content-security-policy')).toContain("default-src 'none'");
     const html = res.data.toString();
-    expect(html).toContain('AB12-CD34');
+    expect(html).toContain('4829165037');
     expect(html).toContain('My &lt;ISP&gt;'); // escaped
     expect(html).not.toContain('<ISP>');
     expect(html).toContain('1000.00 SDG');

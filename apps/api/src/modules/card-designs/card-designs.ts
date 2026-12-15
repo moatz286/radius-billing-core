@@ -100,7 +100,7 @@ export class CardDesignsService {
   /** A page of sample cards, to see a design before using it. */
   async preview(user: AuthUser, id: string): Promise<string> {
     const d = await this.find(user, id);
-    const codes = ['AB12-CD34', 'EF56-GH78', 'JK90-LM12', 'NP34-QR56', 'ST78-UV90', 'WX12-YZ34'];
+    const codes = ['4829165037', '7305918246', '6140357298', '9052718463', '2687403915', '5391826740'];
     return renderCards({ layout: d.layout as Layout, config: designConfigSchema.parse(d.config), plan: { ...SAMPLE }, codes, title: `Preview: ${d.name}` });
   }
 

@@ -114,6 +114,13 @@ describe.skipIf(!PG)('voucher groups', () => {
     await expect(svc.deleteBatch(admin, made.id)).rejects.toThrow();
   }, 60_000);
 
+  it('does not list a group that has no cards left', async () => {
+    await db.voucherBatch.create({ data: { tenantId, planId, quantity: 3, layout: 'A4', status: 'READY', createdBy: admin.id } });
+    const ids = (await svc.listBatches(admin, { limit: 50 })).items.map((b) => b.id);
+    const empty = await db.voucherBatch.findMany({ where: { tenantId }, select: { id: true } });
+    for (const b of empty) if (!(await db.voucher.count({ where: { batchId: b.id, deletedAt: null } }))) expect(ids).not.toContain(b.id);
+  }, 60_000);
+
   it('deletes old cards with letters in them, but never a sold or in-use one', async () => {
     const mk = async (username: string, data: object = {}) => {
       await db.voucher.create({ data: { tenantId, planId, username, ...data } });

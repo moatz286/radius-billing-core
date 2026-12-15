@@ -347,7 +347,7 @@ export class VouchersService {
     const planOf = new Map(plans.map((p) => [p.id, p]));
     const resellerOf = new Map(resellers.map((r) => [r.id, r.name]));
     return {
-      items: page.items.map((b) => {
+      items: page.items.filter((b) => byStatus.some((g) => g.batchId === b.id)).map((b) => {
         const counts: Record<string, number> = {};
         for (const g of byStatus) if (g.batchId === b.id) counts[g.status] = g._count._all;
         const plan = planOf.get(b.planId);
