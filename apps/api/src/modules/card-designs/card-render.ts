@@ -154,7 +154,7 @@ export function renderCards(o: { layout: Layout; config: DesignConfig; plan: Car
   const card = (code: string) => `<div class="card">${c.logoUrl && show.logo ? `<img class="logo" src="${esc(c.logoUrl)}" alt="">` : ''}${c.title && show.title ? `<div class="title"${at('title')}>${esc(c.title)}</div>` : ''}${show.label ? `<div class="label">${esc(c.codeLabel)}</div>` : ''}<div class="code"${at('code')}>${esc(code)}</div>${lines.length && show.info ? `<div class="info"${at('info')}>${lines.map((l) => `<span>${esc(l)}</span>`).join('')}</div>` : ''}${c.footer && show.footer ? `<div class="footer">${esc(c.footer)}</div>` : ''}${qr(code)}</div>`;
   const css = `
 @page { ${thermal ? `size: ${pageW}mm auto; margin: 0` : 'size: A4; margin: 8mm'} }
-* { box-sizing: border-box }
+* { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact } /* print the colours and picture too, not just the text */
 body { margin: 0; font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif; color: ${c.textColor} }
 .sheet { display: ${thermal ? 'block' : 'grid'}; ${thermal ? `padding: 2mm; width: ${pageW}mm` : `grid-template-columns: repeat(${c.columns}, ${cardW}mm); gap: ${c.gapMm}mm; justify-content: start`} }
 .card { width: ${cardW}mm; ${thermal ? '' : `height: ${c.cardHeightMm}mm;`} ${thermal ? 'margin-bottom: 2mm;' : ''} padding: ${padMm}mm ${padMm + reserveMm}mm ${padMm}mm ${padMm}mm; background-color: ${c.backgroundColor}; ${bg} ${c.border ? `border: 0.3mm solid ${c.accentColor};` : ''} border-radius: ${c.radiusMm}mm; overflow: hidden; position: relative; break-inside: avoid; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center }

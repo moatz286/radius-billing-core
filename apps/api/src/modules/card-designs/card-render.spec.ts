@@ -86,3 +86,10 @@ describe('what fits on a small card', () => {
     expect(h).toContain('>Net<');
   });
 });
+
+describe('printing backgrounds', () => {
+  it('asks the browser to print colours and pictures', () => {
+    const h = renderCards({ layout: 'A4', config: designConfigSchema.parse({}), plan: { name: 'x', price: '1', validitySeconds: 1, dataMiB: null, uptimeSeconds: null, downKbps: null, upKbps: null }, codes: ['1234567890'], title: 't' } as never);
+    expect(h).toContain('print-color-adjust: exact');
+  });
+});
