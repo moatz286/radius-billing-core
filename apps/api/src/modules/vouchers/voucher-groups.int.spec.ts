@@ -42,7 +42,7 @@ describe.skipIf(!PG)('voucher groups', () => {
   const usage = async (u: string) => (await db.voucherUsage.findUniqueOrThrow({ where: { username: u } })).closedOctets;
 
   it('lists, adds cards, tops up and resets, touching only cards nobody has used or sold', async () => {
-    const made = await svc.createBatch(admin, { planId, quantity: 6, layout: 'A4', length: 10, charset: 'numeric', prefix: '' });
+    const made = await svc.createBatch(admin, { planId, quantity: 6, layout: 'A4', length: 10, prefix: '' });
     expect(made.codes.every((c) => /^\d{10}$/.test(c))).toBe(true);
     const [fresh1, fresh2, sold, active, finished, off] = made.codes as [string, string, string, string, string, string];
     await db.voucher.update({ where: { username: sold }, data: { soldAt: new Date() } });
@@ -61,7 +61,7 @@ describe.skipIf(!PG)('voucher groups', () => {
     expect(row.counts).toMatchObject({ UNUSED: 3, ACTIVE: 1, DEPLETED: 1, DISABLED: 1 });
 
     // add cards
-    const more = await svc.addToBatch(admin, made.id, { quantity: 2, length: 10, charset: 'numeric', prefix: '' });
+    const more = await svc.addToBatch(admin, made.id, { quantity: 2, length: 10, prefix: '' });
     expect(more.added).toBe(2);
     expect((await db.voucherBatch.findUniqueOrThrow({ where: { id: made.id } })).quantity).toBe(8);
     expect(await db.voucher.count({ where: { batchId: made.id } })).toBe(8);
@@ -91,7 +91,7 @@ describe.skipIf(!PG)('voucher groups', () => {
   }, 60_000);
 
   it('deletes a group: never-sold and finished cards go, sold and in-use cards stay, and the group goes only when empty', async () => {
-    const made = await svc.createBatch(admin, { planId, quantity: 4, layout: 'A4', length: 10, charset: 'numeric', prefix: '' });
+    const made = await svc.createBatch(admin, { planId, quantity: 4, layout: 'A4', length: 10, prefix: '' });
     const [fresh, sold, active, finished] = made.codes as [string, string, string, string];
     await db.voucher.update({ where: { username: sold }, data: { soldAt: new Date() } });
     await db.voucher.update({ where: { username: active }, data: { status: 'ACTIVE', soldAt: new Date(), activatedAt: new Date() } });
@@ -114,11 +114,30 @@ describe.skipIf(!PG)('voucher groups', () => {
     await expect(svc.deleteBatch(admin, made.id)).rejects.toThrow();
   }, 60_000);
 
+  it('deletes old cards with letters in them, but never a sold or in-use one', async () => {
+    const mk = async (username: string, data: object = {}) => {
+      await db.voucher.create({ data: { tenantId, planId, username, ...data } });
+      await db.radcheck.create({ data: { username, attribute: 'Cleartext-Password', op: ':=', value: username } });
+    };
+    await mk('OLDLETTER1');
+    await mk('OLD2LETTER');
+    await mk('OLDSOLD11', { soldAt: new Date() });
+    await mk('OLDLIVE22', { status: 'ACTIVE', soldAt: new Date(), activatedAt: new Date() });
+    await mk('1234567890');
+    const r = await svc.remove(admin, { lettered: true } as never);
+    expect(r.deleted).toBe(2);
+    expect(r.skipped.map((x) => x.code).sort()).toEqual(['OLDLIVE22', 'OLDSOLD11']);
+    expect((await db.voucher.findUniqueOrThrow({ where: { username: 'OLDLETTER1' } })).deletedAt).not.toBeNull();
+    expect(await db.radcheck.count({ where: { username: 'OLDLETTER1' } })).toBe(0);
+    expect((await db.voucher.findUniqueOrThrow({ where: { username: '1234567890' } })).deletedAt).toBeNull(); // numbers stay
+    expect((await db.voucher.findUniqueOrThrow({ where: { username: 'OLDLIVE22' } })).deletedAt).toBeNull();
+  }, 60_000);
+
   it('keeps a reseller out of these actions', async () => {
-    const made = await svc.createBatch(admin, { planId, quantity: 1, layout: 'A4', length: 10, charset: 'numeric', prefix: '' });
+    const made = await svc.createBatch(admin, { planId, quantity: 1, layout: 'A4', length: 10, prefix: '' });
     await expect(svc.resetBatch(reseller, made.id)).rejects.toThrow();
     await expect(svc.addDataToBatch(reseller, made.id, { gigabytes: 1 })).rejects.toThrow();
-    await expect(svc.addToBatch(reseller, made.id, { quantity: 1, length: 10, charset: 'numeric', prefix: '' })).rejects.toThrow();
+    await expect(svc.addToBatch(reseller, made.id, { quantity: 1, length: 10, prefix: '' })).rejects.toThrow();
     await expect(svc.deleteBatch(reseller, made.id)).rejects.toThrow();
   });
 });

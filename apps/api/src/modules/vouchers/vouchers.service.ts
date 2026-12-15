@@ -86,7 +86,6 @@ export class VouchersService {
         quantity: input.quantity,
         length: input.length,
         prefix: input.prefix,
-        charset: input.charset,
       });
       const ready = await tx.voucherBatch.update({ where: { id: batch.id }, data: { status: 'READY' } });
       await this.audit.record(
@@ -278,6 +277,17 @@ export class VouchersService {
       rows = await this.db.voucher.findMany({ where: { ...where, username: { in: codes } } });
       const found = new Set(rows.map((r) => r.username));
       missing.push(...codes.filter((c) => !found.has(c)));
+    } else if (input.lettered) {
+      // Cards made before codes were numbers only. Prisma has no pattern filter, so the ids come from SQL; the delete rules below are unchanged.
+      const tenants = typeof where.tenantId === 'string' ? [where.tenantId] : ((where.tenantId as { in: string[] } | undefined)?.in ?? []);
+      const reseller = typeof where.resellerId === 'string' ? where.resellerId : null;
+      const ids = tenants.length === 0 ? [] : await this.db.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "Voucher"
+        WHERE "tenantId" IN (${Prisma.join(tenants)}) AND "deletedAt" IS NULL AND username ~ '[^0-9]'
+          ${reseller ? Prisma.sql`AND "resellerId" = ${reseller}::uuid` : Prisma.empty}
+        ORDER BY id LIMIT ${LIMIT + 1}`;
+      more = ids.length > LIMIT;
+      rows = ids.length === 0 ? [] : await this.db.voucher.findMany({ where: { ...where, id: { in: ids.slice(0, LIMIT).map((r) => r.id) } } });
     } else {
       const cutoff = input.olderThanDays === undefined ? null : new Date(Date.now() - input.olderThanDays * 86_400_000);
       rows = await this.db.voucher.findMany({ where: { ...where, status: { in: ['EXPIRED', 'DEPLETED'] }, ...(cutoff ? { OR: [{ expiresAt: { lte: cutoff } }, { expiresAt: null }] } : {}) }, orderBy: { id: 'asc' }, take: LIMIT + 1 });
@@ -297,7 +307,7 @@ export class VouchersService {
         await deprovisionVouchers(tx, ok.map((v) => v.username));
         for (const tenantId of new Set(ok.map((v) => v.tenantId))) {
           const mine = ok.filter((v) => v.tenantId === tenantId);
-          await this.audit.record({ tenantId, actor: user.id, action: 'voucher.delete', entity: 'Tenant', entityId: tenantId, meta: { count: mine.length, codes: mine.slice(0, 50).map((v) => v.username), mode: input.codes ? 'codes' : 'expired', updated: count } }, tx);
+          await this.audit.record({ tenantId, actor: user.id, action: 'voucher.delete', entity: 'Tenant', entityId: tenantId, meta: { count: mine.length, codes: mine.slice(0, 50).map((v) => v.username), mode: input.codes ? 'codes' : input.lettered ? 'lettered' : 'expired', updated: count } }, tx);
         }
       });
     }
@@ -369,7 +379,7 @@ export class VouchersService {
     if (!plan.isActive) throw new BadRequestException('This plan is not active');
     await this.limits.assertRoom(batch.tenantId, 'cardsPerMonth', input.quantity);
     return this.db.$transaction(async (tx) => {
-      const codes = await createVoucherBatch(tx, { tenantId: batch.tenantId, planId: plan.id, radiusGroup: plan.radiusGroup, batchId: batch.id, resellerId: batch.resellerId, quantity: input.quantity, length: input.length, prefix: input.prefix, charset: input.charset });
+      const codes = await createVoucherBatch(tx, { tenantId: batch.tenantId, planId: plan.id, radiusGroup: plan.radiusGroup, batchId: batch.id, resellerId: batch.resellerId, quantity: input.quantity, length: input.length, prefix: input.prefix });
       await tx.voucherBatch.update({ where: { id }, data: { quantity: { increment: codes.length } } });
       await this.audit.record({ tenantId: batch.tenantId, actor: user.id, action: 'voucher-batch.add', entity: 'VoucherBatch', entityId: id, meta: { added: codes.length } }, tx);
       return { id, added: codes.length, codes };

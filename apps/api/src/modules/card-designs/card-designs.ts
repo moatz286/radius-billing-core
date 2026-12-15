@@ -1,4 +1,5 @@
-import { Body, ConflictException, Controller, Delete, Get, Header, HttpCode, Injectable, NotFoundException, Param, Patch, Post, Query } from '@nestjs/common';
+import type { Response } from 'express';
+import { Body, ConflictException, Controller, Delete, Get, Header, HttpCode, Injectable, NotFoundException, Param, Patch, Post, Query, Res, StreamableFile } from '@nestjs/common';
 import { CurrentUser } from '@nestjs/authentication';
 import { Can } from '@nestjs/authorization';
 import { z } from 'zod';
@@ -8,6 +9,7 @@ import { isUniqueViolation } from '../../common/db-errors.js';
 import { resellerScope, tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
+import { renderCardsPdf } from './card-pdf.js';
 import { designConfigSchema, LAYOUTS, renderCards, type DesignConfig, type Layout } from './card-render.js';
 import { Staff } from '../../common/staff.decorator.js';
 
@@ -107,6 +109,16 @@ export class CardDesignsService {
    * follows the batch's own layout (A4, or a 58/80 mm roll) unless the design says otherwise.
    */
   async printBatch(user: AuthUser, batchId: string, q: PrintQuery): Promise<string> {
+    const b = await this.loadBatch(user, batchId, q);
+    return renderCards(b);
+  }
+
+  /** The same cards as a downloadable PDF. */
+  async printBatchPdf(user: AuthUser, batchId: string, q: PrintQuery): Promise<Uint8Array> {
+    return renderCardsPdf(await this.loadBatch(user, batchId, q));
+  }
+
+  private async loadBatch(user: AuthUser, batchId: string, q: PrintQuery) {
     const own = resellerScope(user);
     const batch = await this.db.voucherBatch.findFirst({ where: { id: batchId, ...tenantWhere(user), ...(own ? { resellerId: own } : {}) } });
     if (!batch) throw new NotFoundException('Batch not found');
@@ -117,13 +129,13 @@ export class CardDesignsService {
       this.db.voucher.findMany({ where: { batchId }, select: { username: true }, orderBy: { username: 'asc' } }),
     ]);
     const config: DesignConfig = designConfigSchema.parse(design?.config ?? {});
-    return renderCards({
+    return {
       layout: (design?.layout ?? batch.layout) as Layout,
       config,
       plan: { name: plan.name, price: plan.price.toFixed(2), validitySeconds: plan.validitySeconds, dataMiB: plan.dataMiB, uptimeSeconds: plan.uptimeSeconds, downKbps: plan.downKbps, upKbps: plan.upKbps },
       codes: vouchers.map((v) => v.username),
       title: `Cards: ${plan.name}`,
-    });
+    };
   }
 }
 
@@ -187,5 +199,15 @@ export class BatchPrintController {
   @Header('content-security-policy', CSP)
   print(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Query({ schema: printSchema }) query: PrintQuery) {
     return this.designs.printBatch(user, id, query);
+  }
+
+  /** The same cards as a PDF file to download. */
+  @Can(AccessPolicy, 'seller')
+  @Get(':id/pdf')
+  @Header('content-type', 'application/pdf')
+  @Header('cache-control', 'private, no-store')
+  async pdf(@CurrentUser() user: AuthUser, @Param('id', { schema: idSchema }) id: string, @Query({ schema: printSchema }) query: PrintQuery, @Res({ passthrough: true }) res: Response) {
+    res.setHeader('content-disposition', 'attachment; filename="cards.pdf"');
+    return new StreamableFile(await this.designs.printBatchPdf(user, id, query));
   }
 }

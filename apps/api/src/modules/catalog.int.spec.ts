@@ -104,12 +104,12 @@ describe.skipIf(!TEST_DB_URL)('plans and vouchers', () => {
     });
 
     it('generates loginable vouchers and returns the codes to print', async () => {
-      const res = await t.call('POST', '/voucher-batches', { token: adminA.token, body: { planId: plan.id, quantity: 25, prefix: 'WF', layout: 'T80' } });
+      const res = await t.call('POST', '/voucher-batches', { token: adminA.token, body: { planId: plan.id, quantity: 25, prefix: '77', layout: 'T80' } });
       expect(res.status).toBe(201);
       expect(res.body).toMatchObject({ quantity: 25, layout: 'T80', status: 'READY', planId: plan.id });
       expect(res.body.codes).toHaveLength(25);
       expect(new Set(res.body.codes).size).toBe(25);
-      expect(res.body.codes.every((c: string) => c.startsWith('WF') && c.length === 12 && /^\d+$/.test(c.slice(2)))).toBe(true);
+      expect(res.body.codes.every((c: string) => c.startsWith('77') && c.length === 12 && /^\d+$/.test(c.slice(2)))).toBe(true);
 
       const group = (await t.db.plan.findUniqueOrThrow({ where: { id: plan.id } })).radiusGroup;
       const code = res.body.codes[0];
@@ -162,8 +162,8 @@ describe.skipIf(!TEST_DB_URL)('plans and vouchers', () => {
       plan = await t.plan(adminA.token, { code: 'LISTPLAN' });
       reseller = await t.reseller({ tenantId: tenantA.id });
       otherReseller = await t.reseller({ tenantId: tenantA.id });
-      mine = (await t.call('POST', '/voucher-batches', { token: adminA.token, body: { planId: plan.id, quantity: 4, resellerId: reseller.id, prefix: 'MINE' } })).body.codes;
-      theirs = (await t.call('POST', '/voucher-batches', { token: adminA.token, body: { planId: plan.id, quantity: 3, resellerId: otherReseller.id, prefix: 'THEM' } })).body.codes;
+      mine = (await t.call('POST', '/voucher-batches', { token: adminA.token, body: { planId: plan.id, quantity: 4, resellerId: reseller.id, prefix: '1100' } })).body.codes;
+      theirs = (await t.call('POST', '/voucher-batches', { token: adminA.token, body: { planId: plan.id, quantity: 3, resellerId: otherReseller.id, prefix: '2200' } })).body.codes;
     });
 
     it('a reseller sees only their own vouchers', async () => {
@@ -181,17 +181,17 @@ describe.skipIf(!TEST_DB_URL)('plans and vouchers', () => {
     });
 
     it('filters by status, batch and code prefix, and pages with a cursor', async () => {
-      const byPrefix = await t.call('GET', '/vouchers?q=them', { token: adminA.token }); // case-insensitive
+      const byPrefix = await t.call('GET', '/vouchers?q=2200', { token: adminA.token });
       expect(byPrefix.body.items).toHaveLength(3);
-      const p1 = await t.call('GET', '/vouchers?q=MINE&limit=3', { token: adminA.token });
+      const p1 = await t.call('GET', '/vouchers?q=1100&limit=3', { token: adminA.token });
       expect(p1.body.items).toHaveLength(3);
       expect(p1.body.nextCursor).toBeTruthy();
-      const p2 = await t.call('GET', `/vouchers?q=MINE&limit=3&cursor=${p1.body.nextCursor}`, { token: adminA.token });
+      const p2 = await t.call('GET', `/vouchers?q=1100&limit=3&cursor=${p1.body.nextCursor}`, { token: adminA.token });
       expect(p2.body.items).toHaveLength(1);
       expect(p2.body.nextCursor).toBeNull();
       const all = [...p1.body.items, ...p2.body.items].map((v: any) => v.code);
       expect(new Set(all).size).toBe(4);
-      expect((await t.call('GET', '/vouchers?status=ACTIVE&q=MINE', { token: adminA.token })).body.items).toHaveLength(0);
+      expect((await t.call('GET', '/vouchers?status=ACTIVE&q=1100', { token: adminA.token })).body.items).toHaveLength(0);
     });
 
     it('shows a voucher’s usage', async () => {

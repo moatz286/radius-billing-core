@@ -10,10 +10,9 @@ export const createBatchSchema = z.object({
   /** The sales outlet the cards are handed to; it belongs to the same reseller as the batch, or to the provider when there is none. */
   outletId: z.uuid().optional(),
   layout: z.enum(['A4', 'T58', 'T80']).default('A4'),
+  /** Cards are numbers only: they are typed on a phone keypad. */
   length: z.number().int().min(6).max(20).default(10),
-  /** Digits only by default: cards are typed on a phone keypad. */
-  charset: z.enum(['numeric', 'letters']).default('numeric'),
-  prefix: z.string().regex(/^[A-Z0-9]{0,6}$/, 'Up to 6 capital letters or digits').default(''),
+  prefix: z.string().regex(/^\d{0,6}$/, 'Up to 6 digits: cards are numbers only').default(''),
 });
 export type CreateBatch = z.infer<typeof createBatchSchema>;
 
@@ -53,9 +52,11 @@ export const deleteVouchersSchema = z
     tenantId: z.uuid().optional(),
     codes: z.array(codeSchema).min(1).max(500).optional(),
     expired: z.literal(true).optional(),
+    /** Every card whose code has a letter in it (made before cards were numbers only). Sold and in-use cards are skipped. */
+    lettered: z.literal(true).optional(),
     olderThanDays: z.number().int().min(0).max(3650).optional(),
   })
-  .refine((v) => (v.codes === undefined) !== (v.expired === undefined), { path: ['codes'], message: 'Give either codes or expired' })
+  .refine((v) => [v.codes, v.expired, v.lettered].filter((x) => x !== undefined).length === 1, { path: ['codes'], message: 'Give one of codes, expired or lettered' })
   .refine((v) => v.olderThanDays === undefined || v.expired, { path: ['olderThanDays'], message: 'olderThanDays goes with expired' });
 export type DeleteVouchers = z.infer<typeof deleteVouchersSchema>;
 
@@ -66,8 +67,7 @@ export type ListBatches = z.infer<typeof listBatchesSchema>;
 export const addCardsSchema = z.object({
   quantity: z.number().int().min(1).max(2000),
   length: z.number().int().min(6).max(20).default(10),
-  charset: z.enum(['numeric', 'letters']).default('numeric'),
-  prefix: z.string().regex(/^[A-Z0-9]{0,6}$/, 'Up to 6 capital letters or digits').default(''),
+  prefix: z.string().regex(/^\d{0,6}$/, 'Up to 6 digits: cards are numbers only').default(''),
 });
 export type AddCards = z.infer<typeof addCardsSchema>;
 

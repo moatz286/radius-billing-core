@@ -18,6 +18,7 @@ export interface CodeOptions {
 export function generateCode({ length = 8, prefix = '', charset = 'letters' }: CodeOptions = {}): string {
   if (!Number.isInteger(length) || length < 6 || length > 20) throw new RangeError('length must be an integer from 6 to 20');
   if (!/^[A-Z0-9]{0,6}$/.test(prefix)) throw new RangeError('prefix must be up to 6 capital letters or digits');
+  if (charset === 'numeric' && !/^\d*$/.test(prefix)) throw new RangeError('a numeric code takes a digits-only prefix');
   const alphabet = charset === 'numeric' ? NUMERIC_ALPHABET : CODE_ALPHABET;
   let code = prefix;
   for (let i = 0; i < length; i++) code += alphabet[randomInt(alphabet.length)];

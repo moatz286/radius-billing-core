@@ -92,9 +92,9 @@ describe.skipIf(!TEST_DB_URL)('voucher list names and CSV export', () => {
     });
 
     it('takes the same filters as the list and finds the same vouchers', async () => {
-      const a = await batch(adminA.token, { planId: daily.id, resellerId: kiosk.id, prefix: 'QX', quantity: 5 });
+      const a = await batch(adminA.token, { planId: daily.id, resellerId: kiosk.id, prefix: '55', quantity: 5 });
       await t.call('POST', `/vouchers/${a.body.codes[0]}/disable`, { token: adminA.token });
-      for (const q of [`status=DISABLED`, `planId=${daily.id}`, `batchId=${a.body.id}`, `resellerId=${kiosk.id}`, `q=qx`, `status=UNUSED&q=QX&planId=${daily.id}`]) {
+      for (const q of [`status=DISABLED`, `planId=${daily.id}`, `batchId=${a.body.id}`, `resellerId=${kiosk.id}`, `q=55`, `status=UNUSED&q=55&planId=${daily.id}`]) {
         const listed = (await t.call('GET', `/vouchers?limit=200&${q}`, { token: adminA.token })).body.items.map((v: any) => v.code).sort();
         const exported = rows((await exportCsv(await admin(), `?${q}`)).text).slice(1).map((x) => x[0]).sort();
         expect(exported, q).toEqual(listed);
@@ -125,7 +125,7 @@ describe.skipIf(!TEST_DB_URL)('voucher list names and CSV export', () => {
     });
 
     it('sends every row of a large export, across database pages, with none repeated or lost', async () => {
-      const big = await batch(adminA.token, { planId: weekly.id, quantity: 1100, prefix: 'BIG' });
+      const big = await batch(adminA.token, { planId: weekly.id, quantity: 1100, prefix: '909' });
       const r = rows((await exportCsv(await admin(), `?batchId=${big.body.id}`)).text).slice(1);
       expect(r).toHaveLength(1100);
       expect(new Set(r.map((x) => x[0])).size).toBe(1100);

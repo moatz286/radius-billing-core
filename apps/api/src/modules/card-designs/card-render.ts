@@ -54,7 +54,7 @@ const span = (seconds: number) => {
 const size = (mib: bigint) => (mib % 1024n === 0n ? `${mib / 1024n} GB` : `${mib} MB`);
 const mbps = (kbps: number) => `${+(kbps / 1000).toFixed(2)} Mbps`;
 
-function details(plan: CardPlan, c: DesignConfig): string[] {
+export function details(plan: CardPlan, c: DesignConfig): string[] {
   const out: string[] = [];
   for (const f of c.fields) {
     if (f === 'planName') out.push(plan.name);

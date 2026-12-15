@@ -1,7 +1,8 @@
 import { provisionVouchers, type Tx } from './provision.js';
 import { generateCodes, type CodeOptions } from './voucher-code.js';
 
-export interface BatchSpec extends CodeOptions {
+/** Cards are numbers only: the character set is not a choice here. */
+export interface BatchSpec extends Omit<CodeOptions, 'charset'> {
   tenantId: string;
   planId: string;
   /** The plan's FreeRADIUS group. */
@@ -26,7 +27,7 @@ export async function createVoucherBatch(tx: Tx, spec: BatchSpec): Promise<strin
     if (attempt > 20) throw new Error('Could not find enough unused voucher codes; use a longer code length');
     const want = spec.quantity - created.length;
     const rows = await tx.voucher.createManyAndReturn({
-      data: generateCodes(want, spec).map((username) => ({
+      data: generateCodes(want, { length: spec.length, prefix: spec.prefix, charset: 'numeric' }).map((username) => ({
         tenantId: spec.tenantId,
         planId: spec.planId,
         batchId: spec.batchId ?? null,

@@ -219,8 +219,8 @@ describe.skipIf(!TEST_DB_URL)('tenants, users, devices, sessions and reports', (
       const planA = await t.plan(adminA.token, { code: 'SESS' });
       reseller = await t.reseller({ tenantId: tenantA.id });
       const other = await t.reseller({ tenantId: tenantA.id });
-      const mine = (await t.call('POST', '/voucher-batches', { token: adminA.token, body: { planId: planA.id, quantity: 1, resellerId: reseller.id, prefix: 'RS' } })).body.codes[0];
-      const theirs = (await t.call('POST', '/voucher-batches', { token: adminA.token, body: { planId: planA.id, quantity: 1, resellerId: other.id, prefix: 'OT' } })).body.codes[0];
+      const mine = (await t.call('POST', '/voucher-batches', { token: adminA.token, body: { planId: planA.id, quantity: 1, resellerId: reseller.id, prefix: '31' } })).body.codes[0];
+      const theirs = (await t.call('POST', '/voucher-batches', { token: adminA.token, body: { planId: planA.id, quantity: 1, resellerId: other.id, prefix: '32' } })).body.codes[0];
       await open(mine, deviceA);
       await open(theirs, deviceA);
       await open(theirs, deviceA, 'closed');
@@ -247,7 +247,7 @@ describe.skipIf(!TEST_DB_URL)('tenants, users, devices, sessions and reports', (
     it('a reseller sees only sessions of their own vouchers', async () => {
       const res = await t.call('GET', '/sessions', { token: reseller.token });
       expect(res.body.items).toHaveLength(1);
-      expect(res.body.items[0].voucher.startsWith('RS')).toBe(true);
+      expect(res.body.items[0].voucher.startsWith('31')).toBe(true);
     });
 
     it('pages with a cursor', async () => {
