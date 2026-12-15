@@ -1,6 +1,6 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage } from 'pdf-lib';
 import { qrMatrix } from './card-qr.js';
-import { details, fitCard, qrSizeMm, type CardPlan, type Part, type DesignConfig, type Layout } from './card-render.js';
+import { details, fitCard, MIN_URL_QR_MM, qrSizeMm, type CardPlan, type Part, type DesignConfig, type Layout } from './card-render.js';
 
 const MM = 72 / 25.4;
 const hex = (h: string) => rgb(parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255);
@@ -27,7 +27,7 @@ const drawable = (font: PDFFont, s: string): string => {
  * page after page; a thermal roll is one tall page. Codes are numbers, so they always print; text in Arabic (a title, the plan name) does
  * not, so use the browser's Save as PDF for a design that needs it.
  */
-export async function renderCardsPdf(o: { layout: Layout; config: DesignConfig; plan: CardPlan; codes: string[]; title: string }): Promise<Uint8Array> {
+export async function renderCardsPdf(o: { layout: Layout; config: DesignConfig; plan: CardPlan; codes: string[]; title: string; qrUrl?: string }): Promise<Uint8Array> {
   const c = o.config;
   const doc = await PDFDocument.create();
   doc.setTitle(o.title.replace(/[^\x20-\x7e]/g, '') || 'Cards');
@@ -55,8 +55,9 @@ export async function renderCardsPdf(o: { layout: Layout; config: DesignConfig; 
   const rowsPerPage = Math.max(1, Math.floor((pageH - margin * 2 + gap) / (cardH + gap)));
   const perPage = thermal ? o.codes.length : across * rowsPerPage;
 
-  const qrMm = qrSizeMm(c, thermal, cardW / MM);
-  const fit = fitCard(c, thermal, cardW / MM, lines, Math.max(1, ...o.codes.map((x) => x.length)), false);
+  const minQr = o.qrUrl ? MIN_URL_QR_MM : undefined;
+  const qrMm = qrSizeMm(c, thermal, cardW / MM, minQr);
+  const fit = fitCard(c, thermal, cardW / MM, lines, Math.max(1, ...o.codes.map((x) => x.length)), false, minQr);
   const reserve = qrMm && !thermal && !c.positions.qr ? (qrMm + 2.5) * MM : 0; // the strip the QR code takes; text stays out of it
   const card = (page: ReturnType<PDFDocument['addPage']>, x: number, yTop: number, code: string) => {
     const y = yTop - cardH;
@@ -64,7 +65,7 @@ export async function renderCardsPdf(o: { layout: Layout; config: DesignConfig; 
     if (bg) page.drawImage(bg, { x, y, width: cardW, height: cardH });
     if (c.border) page.drawRectangle({ x, y, width: cardW, height: cardH, borderColor: hex(c.accentColor), borderWidth: 0.3 * MM });
     if (qrMm) {
-      const m = qrMatrix(code);
+      const m = qrMatrix(o.qrUrl ?? code);
       const side = qrMm * MM;
       const cell = side / m.length;
       const free = thermal ? undefined : c.positions.qr;

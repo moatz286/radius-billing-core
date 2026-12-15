@@ -52,6 +52,8 @@ export const envSchema = z.object({
   WG_HUB_TUNNEL_IP: z.ipv4().optional(),
   /** Where the provider-facing web app serves a provider's public store, e.g. https://app.example.com/store (the slug is appended). Unset: the store widget shows plans without a buy link. */
   STORE_BASE_URL: z.url({ protocol: /^https?$/ }).optional(),
+  /** Where the customer portal is served, e.g. https://portal.example.com (a provider's page is /portal/<slug> under it). Cards printed with a QR code open that page. Unset: the QR code holds the card number instead. */
+  PORTAL_BASE_URL: z.url({ protocol: /^https?$/ }).optional(),
   /** This API's public address, used in the store widget script. Unset: taken from the request. */
   PUBLIC_API_URL: z.url({ protocol: /^https?$/ }).optional(),
   /** Remote Winbox: the hub's public name or address, and the port range it forwards from. Unset: remote access cannot be switched on. */

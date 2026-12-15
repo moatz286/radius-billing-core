@@ -85,10 +85,10 @@ export function details(plan: CardPlan, c: DesignConfig): string[] {
  * a person or the database is escaped; colours and sizes are validated numbers and hex values.
  */
 /** Size of the QR code on a card, in mm; 0 when the card is too small for one that scans. */
-export function qrSizeMm(c: DesignConfig, thermal: boolean, cardW: number): number {
+export function qrSizeMm(c: DesignConfig, thermal: boolean, cardW: number, minMm: number = MIN_QR_MM): number {
   if (!c.showQr) return 0;
   const mm = thermal ? Math.min(16, cardW * 0.4) : Math.min(c.cardHeightMm * 0.45, cardW * 0.35, 20);
-  return mm >= MIN_QR_MM ? Math.floor(mm * 10) / 10 : 0;
+  return mm >= minMm ? Math.floor(mm * 10) / 10 : 0;
 }
 
 export interface CardFit {
@@ -104,9 +104,9 @@ export interface CardFit {
  * are dropped, least useful first (footer, the "Code" label, the plan details, the title, the logo), until the stack fits the card's
  * height. A part the designer placed by hand floats on its own and does not take room in the stack. A roll's card grows, so all show.
  */
-export function fitCard(c: DesignConfig, thermal: boolean, cardW: number, lines: string[], longestCode: number, hasLogo: boolean): CardFit {
+export function fitCard(c: DesignConfig, thermal: boolean, cardW: number, lines: string[], longestCode: number, hasLogo: boolean, minQrMm: number = MIN_QR_MM): CardFit {
   const padMm = cardW < 30 ? 1 : 2.5;
-  const qrMm = qrSizeMm(c, thermal, cardW);
+  const qrMm = qrSizeMm(c, thermal, cardW, minQrMm);
   const reserveMm = qrMm && !thermal && !c.positions.qr ? qrMm + 2.5 : 0;
   const widthMm = cardW - 2 * padMm - reserveMm;
   const byWidth = Math.floor((((widthMm - 0.8) * 72) / 25.4 / (0.66 * longestCode)) * 10) / 10;
@@ -135,7 +135,10 @@ export function fitCard(c: DesignConfig, thermal: boolean, cardW: number, lines:
   return { padMm, reserveMm, codePt, show };
 }
 
-export function renderCards(o: { layout: Layout; config: DesignConfig; plan: CardPlan; codes: string[]; title: string }): string {
+/** A web address in a QR code is longer than a card number, so its squares need more room to scan. */
+export const MIN_URL_QR_MM = 14;
+
+export function renderCards(o: { layout: Layout; config: DesignConfig; plan: CardPlan; codes: string[]; title: string; qrUrl?: string }): string {
   const c = o.config;
   const thermal = o.layout !== 'A4';
   const pageW = o.layout === 'T58' ? 58 : 80;
@@ -144,13 +147,14 @@ export function renderCards(o: { layout: Layout; config: DesignConfig; plan: Car
   const bg = c.backgroundImage ? `background-image: url("${c.backgroundImage}"); background-size: 100% 100%; background-repeat: no-repeat;` : '';
   // A small card shrinks its code to fit and drops the optional text that does not fit, so the code is never cut off.
   const longest = Math.max(1, ...o.codes.map((x) => x.length));
-  const { padMm, reserveMm, codePt, show } = fitCard(c, thermal, cardW, lines, longest, !!c.logoUrl);
-  const qrMm = qrSizeMm(c, thermal, cardW);
+  const minQr = o.qrUrl ? MIN_URL_QR_MM : MIN_QR_MM;
+  const { padMm, reserveMm, codePt, show } = fitCard(c, thermal, cardW, lines, longest, !!c.logoUrl, minQr);
+  const qrMm = qrSizeMm(c, thermal, cardW, minQr);
   const at = (k: Part) => {
     const pt = thermal ? undefined : c.positions[k];
     return pt ? ` style="position: absolute; right: auto; bottom: auto; left: ${pt.x}%; top: ${pt.y}%; transform: translate(-50%, -50%); width: max-content; max-width: 96%; margin: 0"` : '';
   };
-  const qr = (code: string) => (qrMm ? qrSvg(code, qrMm).replace('<svg class="qr"', `<svg class="qr"${at('qr')}`) : '');
+  const qr = (code: string) => (qrMm ? qrSvg(o.qrUrl ?? code, qrMm).replace('<svg class="qr"', `<svg class="qr"${at('qr')}`) : '');
   const card = (code: string) => `<div class="card">${c.logoUrl && show.logo ? `<img class="logo" src="${esc(c.logoUrl)}" alt="">` : ''}${c.title && show.title ? `<div class="title"${at('title')}>${esc(c.title)}</div>` : ''}${show.label ? `<div class="label">${esc(c.codeLabel)}</div>` : ''}<div class="code"${at('code')}>${esc(code)}</div>${lines.length && show.info ? `<div class="info"${at('info')}>${lines.map((l) => `<span>${esc(l)}</span>`).join('')}</div>` : ''}${c.footer && show.footer ? `<div class="footer">${esc(c.footer)}</div>` : ''}${qr(code)}</div>`;
   const css = `
 @page { ${thermal ? `size: ${pageW}mm auto; margin: 0` : 'size: A4; margin: 8mm'} }

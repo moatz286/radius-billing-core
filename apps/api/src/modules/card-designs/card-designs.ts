@@ -11,6 +11,7 @@ import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { renderCardsPdf } from './card-pdf.js';
 import { designConfigSchema, LAYOUTS, renderCards, type DesignConfig, type Layout } from './card-render.js';
+import { loadEnv } from '../../config/env.js';
 import { Staff } from '../../common/staff.decorator.js';
 
 const present = (d: CardDesign) => ({ id: d.id, name: d.name, layout: d.layout, config: designConfigSchema.parse(d.config), isDefault: d.isDefault, createdAt: d.createdAt, updatedAt: d.updatedAt });
@@ -135,12 +136,16 @@ export class CardDesignsService {
       this.db.voucher.findMany({ where: { batchId }, select: { username: true }, orderBy: { username: 'asc' } }),
     ]);
     const config: DesignConfig = designConfigSchema.parse(design?.config ?? {});
+    const tenant = await this.db.tenant.findUniqueOrThrow({ where: { id: batch.tenantId }, select: { slug: true } });
+    const portal = loadEnv().PORTAL_BASE_URL;
+    const qrUrl = config.showQr && portal ? `${portal.replace(/\/+$/, '')}/portal/${encodeURIComponent(tenant.slug)}` : undefined;
     return {
       layout: (design?.layout ?? batch.layout) as Layout,
       config,
       plan: { name: plan.name, price: plan.price.toFixed(2), validitySeconds: plan.validitySeconds, dataMiB: plan.dataMiB, uptimeSeconds: plan.uptimeSeconds, downKbps: plan.downKbps, upKbps: plan.upKbps },
       codes: vouchers.map((v) => v.username),
       title: `Cards: ${plan.name}`,
+      ...(qrUrl ? { qrUrl } : {}),
     };
   }
 }

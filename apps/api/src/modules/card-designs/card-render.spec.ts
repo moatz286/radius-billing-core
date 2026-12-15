@@ -93,3 +93,22 @@ describe('printing backgrounds', () => {
     expect(h).toContain('print-color-adjust: exact');
   });
 });
+
+describe('QR code that opens the portal', () => {
+  const p = { name: 'x', price: '1', validitySeconds: 1, dataMiB: null, uptimeSeconds: null, downKbps: null, upKbps: null };
+  const cfg = (o: object) => designConfigSchema.parse({ showQr: true, ...o });
+  const qrPath = (h: string) => [...h.matchAll(/<svg class="qr"[^>]*><path d="([^"]*)"/g)].map((m) => m[1]);
+  it('holds the same address on every card, not the card number', () => {
+    const withUrl = qrPath(renderCards({ layout: 'A4', config: cfg({ cardWidthMm: 62, cardHeightMm: 38 }), plan: p, codes: ['1111111111', '2222222222'], title: 't', qrUrl: 'https://portal.example.com/portal/net' } as never));
+    expect(withUrl).toHaveLength(2);
+    expect(withUrl[0]).toBe(withUrl[1]);
+    const byCode = qrPath(renderCards({ layout: 'A4', config: cfg({ cardWidthMm: 62, cardHeightMm: 38 }), plan: p, codes: ['1111111111', '2222222222'], title: 't' } as never));
+    expect(byCode[0]).not.toBe(byCode[1]);
+    expect(withUrl[0]).not.toBe(byCode[0]);
+  });
+  it('needs a bigger card than a number does, so it still scans', () => {
+    const small = { cardWidthMm: 40, cardHeightMm: 22 }; // room for a 9.9 mm QR code: fine for a number, too small for an address
+    expect(qrPath(renderCards({ layout: 'A4', config: cfg(small), plan: p, codes: ['1111111111'], title: 't' } as never))).toHaveLength(1);
+    expect(qrPath(renderCards({ layout: 'A4', config: cfg(small), plan: p, codes: ['1111111111'], title: 't', qrUrl: 'https://portal.example.com/portal/net' } as never))).toHaveLength(0);
+  });
+});
