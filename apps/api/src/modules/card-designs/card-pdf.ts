@@ -1,6 +1,6 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage } from 'pdf-lib';
 import { qrMatrix } from './card-qr.js';
-import { details, qrSizeMm, type CardPlan, type DesignConfig, type Layout } from './card-render.js';
+import { details, qrSizeMm, type CardPlan, type Part, type DesignConfig, type Layout } from './card-render.js';
 
 const MM = 72 / 25.4;
 const hex = (h: string) => rgb(parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255);
@@ -56,6 +56,7 @@ export async function renderCardsPdf(o: { layout: Layout; config: DesignConfig; 
   const perPage = thermal ? o.codes.length : across * rowsPerPage;
 
   const qrMm = qrSizeMm(c, thermal, cardW / MM);
+  const reserve = qrMm && !thermal && !c.positions.qr ? (qrMm + 2.5) * MM : 0; // the strip the QR code takes; text stays out of it
   const card = (page: ReturnType<PDFDocument['addPage']>, x: number, yTop: number, code: string) => {
     const y = yTop - cardH;
     page.drawRectangle({ x, y, width: cardW, height: cardH, color: hex(c.backgroundColor), ...(c.border ? { borderColor: hex(c.accentColor), borderWidth: 0.3 * MM } : {}) });
@@ -65,32 +66,46 @@ export async function renderCardsPdf(o: { layout: Layout; config: DesignConfig; 
       const m = qrMatrix(code);
       const side = qrMm * MM;
       const cell = side / m.length;
-      const qx = thermal ? x + (cardW - side) / 2 : x + cardW - side - 1.5 * MM;
-      const qy = thermal ? y + 1 * MM : y + 1.5 * MM;
+      const free = thermal ? undefined : c.positions.qr;
+      const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+      const qx = free ? clamp(x + (cardW * free.x) / 100 - side / 2, x, x + cardW - side) : thermal ? x + (cardW - side) / 2 : x + cardW - side - 1.5 * MM;
+      const qy = free ? clamp(y + cardH - (cardH * free.y) / 100 - side / 2, y, y + cardH - side) : thermal ? y + 1 * MM : y + 1.5 * MM;
       page.drawRectangle({ x: qx - 0.4 * MM, y: qy - 0.4 * MM, width: side + 0.8 * MM, height: side + 0.8 * MM, color: rgb(1, 1, 1) });
       m.forEach((row, r) => row.forEach((on, k) => on && page.drawRectangle({ x: qx + k * cell, y: qy + (m.length - 1 - r) * cell, width: cell + 0.05, height: cell + 0.05, color: rgb(0, 0, 0) })));
     }
     const text = hex(c.textColor);
     const centred = (s: string, f: PDFFont, size: number, atY: number, color = text) => {
       const w = f.widthOfTextAtSize(s, size);
-      page.drawText(s, { x: x + (cardW - w) / 2, y: atY, size, font: f, color });
+      page.drawText(s, { x: x + (cardW - reserve - w) / 2, y: atY, size, font: f, color });
     };
     // Shrink the code until it fits the card's width, so a small card never cuts it off.
     let size = c.codeFontPt;
-    while (size > 4 && mono.widthOfTextAtSize(code, size) > cardW - 2 * MM) size -= 0.5;
-    const stack: { s: string; f: PDFFont; size: number; color: ReturnType<typeof hex> }[] = [];
-    if (title) stack.push({ s: title, f: bold, size: Math.min(10, size), color: hex(c.accentColor) });
+    while (size > 4 && mono.widthOfTextAtSize(code, size) > cardW - reserve - 2 * MM) size -= 0.5;
+    const stack: { key?: Part; s: string; f: PDFFont; size: number; color: ReturnType<typeof hex> }[] = [];
+    if (title) stack.push({ key: 'title', s: title, f: bold, size: Math.min(10, size), color: hex(c.accentColor) });
     if (label) stack.push({ s: label, f: font, size: Math.min(7, size * 0.6), color: text });
-    stack.push({ s: code, f: mono, size, color: text });
-    if (lines.length) stack.push({ s: lines.join('  ·  '), f: font, size: Math.min(8, size * 0.6), color: text });
+    stack.push({ key: 'code', s: code, f: mono, size, color: text });
+    if (lines.length) stack.push({ key: 'info', s: lines.join('  ·  '), f: font, size: Math.min(8, size * 0.6), color: text });
     if (footer) stack.push({ s: footer, f: font, size: Math.min(7, size * 0.5), color: text });
+    // A part the design places by hand is drawn where it was put; the rest stack in the middle.
+    const placed = thermal ? [] : stack.filter((l) => l.key && c.positions[l.key]);
+    for (const l of placed) {
+      const pt = c.positions[l.key!]!;
+      let s = l.s;
+      while (s.length > 1 && l.f.widthOfTextAtSize(s, l.size) > cardW - 1 * MM) s = s.slice(0, -1);
+      const w = l.f.widthOfTextAtSize(s, l.size);
+      const px = Math.max(x + 0.5 * MM, Math.min(x + cardW - w - 0.5 * MM, x + (cardW * pt.x) / 100 - w / 2));
+      const py = Math.max(y + 0.5 * MM, Math.min(yTop - l.size - 0.5 * MM, y + cardH - (cardH * pt.y) / 100 - l.size * 0.35));
+      page.drawText(s, { x: px, y: py, size: l.size, font: l.f, color: l.color });
+    }
+    stack.splice(0, stack.length, ...stack.filter((l) => !placed.includes(l)));
     const total = stack.reduce((n, l) => n + l.size * 1.25, 0);
     let at = y + (cardH + total) / 2;
     for (const l of stack) {
       at -= l.size * 1.1;
       if (at < y || at > yTop) continue;
       let s = l.s;
-      while (s.length > 1 && l.f.widthOfTextAtSize(s, l.size) > cardW - 1.5 * MM) s = s.slice(0, -1);
+      while (s.length > 1 && l.f.widthOfTextAtSize(s, l.size) > cardW - reserve - 1.5 * MM) s = s.slice(0, -1);
       centred(s, l.f, l.size, at, l.color);
       at -= l.size * 0.15;
     }

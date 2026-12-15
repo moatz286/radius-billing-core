@@ -41,3 +41,29 @@ describe('QR code on a card', () => {
     expect(renderCards({ layout: 'A4', config: designConfigSchema.parse({}), plan: p, codes: ['1'], title: 't' } as never)).not.toContain('<svg class="qr"');
   });
 });
+
+describe('parts placed by hand', () => {
+  const p = { name: 'x', price: '1', validitySeconds: 1, dataMiB: null, uptimeSeconds: null, downKbps: null, upKbps: null };
+  it('sit at their percentages on an A4 card, and are ignored on a roll', () => {
+    const config = designConfigSchema.parse({ cardWidthMm: 60, cardHeightMm: 35, showQr: true, positions: { code: { x: 30, y: 70 }, qr: { x: 80, y: 25 } } });
+    const html = renderCards({ layout: 'A4', config, plan: p, codes: ['1234567890'], title: 't' } as never);
+    expect(html).toContain('<div class="code" style="position: absolute; right: auto; bottom: auto; left: 30%; top: 70%');
+    expect(html).toContain('<svg class="qr" style="position: absolute; right: auto; bottom: auto; left: 80%; top: 25%');
+    expect(renderCards({ layout: 'T80', config, plan: p, codes: ['1'], title: 't' } as never)).not.toContain('left: 30%');
+  });
+  it('refuses a position off the card', () => {
+    expect(() => designConfigSchema.parse({ positions: { code: { x: 120, y: 5 } } })).toThrow();
+  });
+});
+
+describe('QR code and text do not overlap', () => {
+  const p = { name: 'x', price: '1', validitySeconds: 1, dataMiB: null, uptimeSeconds: null, downKbps: null, upKbps: null };
+  it('keeps the text clear of the QR strip and shrinks the code to fit what is left', () => {
+    const cfg = { cardWidthMm: 62, cardHeightMm: 38, codeFontPt: 16 };
+    const withQr = renderCards({ layout: 'A4', config: designConfigSchema.parse({ ...cfg, showQr: true }), plan: p, codes: ['4829165037'], title: 't' } as never);
+    const without = renderCards({ layout: 'A4', config: designConfigSchema.parse(cfg), plan: p, codes: ['4829165037'], title: 't' } as never);
+    const pt = (h: string) => Number(/\.code \{[^}]*font-size: ([\d.]+)pt/.exec(h)![1]);
+    expect(pt(withQr)).toBeLessThan(pt(without));
+    expect(withQr).toMatch(/\.card \{[^}]*padding: 2\.5mm [12]\d(\.\d+)?mm 2\.5mm 2\.5mm/);
+  });
+});

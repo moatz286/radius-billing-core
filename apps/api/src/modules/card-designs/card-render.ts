@@ -3,6 +3,9 @@ import { z } from 'zod';
 
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'A colour like #0b5ed7');
 
+const point = z.object({ x: z.number().min(0).max(100), y: z.number().min(0).max(100) }).optional();
+export type Part = 'title' | 'code' | 'info' | 'qr';
+
 export const designConfigSchema = z.object({
   /** Cards across a sheet (A4 only; a thermal roll prints one a row). */
   columns: z.number().int().min(1).max(12).default(3),
@@ -31,6 +34,11 @@ export const designConfigSchema = z.object({
   border: z.boolean().default(true),
   /** Print a QR code of the card's code in the corner, when the card is big enough for it to scan. */
   showQr: z.boolean().default(false),
+  /**
+   * Where each part sits on an A4 card when the design places them by hand: the middle of the part, as a percentage of the card's
+   * width (x) and height (y). A part with no position stays in the centred stack. A thermal roll ignores these.
+   */
+  positions: z.object({ title: point, code: point, info: point, qr: point }).default({}),
   /** Use this design for the cards of one plan, when no design is chosen. */
   forPlanId: z.uuid().nullable().default(null),
   radiusMm: z.number().min(0).max(10).default(2),
@@ -92,17 +100,23 @@ export function renderCards(o: { layout: Layout; config: DesignConfig; plan: Car
   const bg = c.backgroundImage ? `background-image: url("${c.backgroundImage}"); background-size: 100% 100%; background-repeat: no-repeat;` : '';
   // A small card shrinks its code to fit the width instead of cutting it off (a monospace digit is about 0.66 em wide with the spacing).
   const padMm = cardW < 30 ? 1 : 2.5;
-  const longest = Math.max(1, ...o.codes.map((x) => x.length));
-  const codePt = Math.min(c.codeFontPt, Math.floor((((cardW - 2 * padMm - 0.8) * 72) / 25.4 / (0.66 * longest)) * 10) / 10);
   const qrMm = qrSizeMm(c, thermal, cardW);
-  const qr = (code: string) => (qrMm ? qrSvg(code, qrMm) : '');
-  const card = (code: string) => `<div class="card">${c.logoUrl ? `<img class="logo" src="${esc(c.logoUrl)}" alt="">` : ''}${c.title ? `<div class="title">${esc(c.title)}</div>` : ''}<div class="label">${esc(c.codeLabel)}</div><div class="code">${esc(code)}</div>${lines.length ? `<div class="info">${lines.map((l) => `<span>${esc(l)}</span>`).join('')}</div>` : ''}${c.footer ? `<div class="footer">${esc(c.footer)}</div>` : ''}${qr(code)}</div>`;
+  // A QR code in its corner takes a strip of the card; the text keeps to the rest so the two never overlap.
+  const reserveMm = qrMm && !thermal && !c.positions.qr ? qrMm + 2.5 : 0;
+  const longest = Math.max(1, ...o.codes.map((x) => x.length));
+  const codePt = Math.min(c.codeFontPt, Math.floor((((cardW - 2 * padMm - reserveMm - 0.8) * 72) / 25.4 / (0.66 * longest)) * 10) / 10);
+  const at = (k: Part) => {
+    const pt = thermal ? undefined : c.positions[k];
+    return pt ? ` style="position: absolute; right: auto; bottom: auto; left: ${pt.x}%; top: ${pt.y}%; transform: translate(-50%, -50%); width: max-content; max-width: 96%; margin: 0"` : '';
+  };
+  const qr = (code: string) => (qrMm ? qrSvg(code, qrMm).replace('<svg class="qr"', `<svg class="qr"${at('qr')}`) : '');
+  const card = (code: string) => `<div class="card">${c.logoUrl ? `<img class="logo" src="${esc(c.logoUrl)}" alt="">` : ''}${c.title ? `<div class="title"${at('title')}>${esc(c.title)}</div>` : ''}<div class="label">${esc(c.codeLabel)}</div><div class="code"${at('code')}>${esc(code)}</div>${lines.length ? `<div class="info"${at('info')}>${lines.map((l) => `<span>${esc(l)}</span>`).join('')}</div>` : ''}${c.footer ? `<div class="footer">${esc(c.footer)}</div>` : ''}${qr(code)}</div>`;
   const css = `
 @page { ${thermal ? `size: ${pageW}mm auto; margin: 0` : 'size: A4; margin: 8mm'} }
 * { box-sizing: border-box }
 body { margin: 0; font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif; color: ${c.textColor} }
 .sheet { display: ${thermal ? 'block' : 'grid'}; ${thermal ? `padding: 2mm; width: ${pageW}mm` : `grid-template-columns: repeat(${c.columns}, ${cardW}mm); gap: ${c.gapMm}mm; justify-content: start`} }
-.card { width: ${cardW}mm; ${thermal ? '' : `height: ${c.cardHeightMm}mm;`} ${thermal ? 'margin-bottom: 2mm;' : ''} padding: ${padMm}mm; background-color: ${c.backgroundColor}; ${bg} ${c.border ? `border: 0.3mm solid ${c.accentColor};` : ''} border-radius: ${c.radiusMm}mm; overflow: hidden; position: relative; break-inside: avoid; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center }
+.card { width: ${cardW}mm; ${thermal ? '' : `height: ${c.cardHeightMm}mm;`} ${thermal ? 'margin-bottom: 2mm;' : ''} padding: ${padMm}mm ${padMm + reserveMm}mm ${padMm}mm ${padMm}mm; background-color: ${c.backgroundColor}; ${bg} ${c.border ? `border: 0.3mm solid ${c.accentColor};` : ''} border-radius: ${c.radiusMm}mm; overflow: hidden; position: relative; break-inside: avoid; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center }
 .logo { max-height: 8mm; max-width: 80%; margin-bottom: 1mm }
 .title { font-weight: 700; font-size: 10pt; color: ${c.accentColor} }
 .label { font-size: 7pt; opacity: .7; margin-top: 1mm }

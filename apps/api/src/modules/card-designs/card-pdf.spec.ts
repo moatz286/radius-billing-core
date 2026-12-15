@@ -29,4 +29,12 @@ describe('cards as a PDF', () => {
     const without = await renderCardsPdf({ layout: 'A4', config: { ...config, showQr: false }, plan, codes: codes(3), title: 'x' });
     expect(withQr.length).toBeGreaterThan(without.length);
   });
+  it('draws parts where the design placed them', async () => {
+    const base = designConfigSchema.parse({ cardWidthMm: 60, cardHeightMm: 35, columns: 3, showQr: true });
+    const placed = { ...base, positions: { code: { x: 20, y: 80 }, qr: { x: 85, y: 30 }, title: { x: 50, y: 10 } } };
+    const a = await renderCardsPdf({ layout: 'A4', config: base, plan, codes: codes(2), title: 'x' });
+    const b = await renderCardsPdf({ layout: 'A4', config: placed, plan, codes: codes(2), title: 'x' });
+    expect(Buffer.from(b.slice(0, 5)).toString()).toBe('%PDF-');
+    expect(Buffer.compare(Buffer.from(a), Buffer.from(b))).not.toBe(0);
+  });
 });
