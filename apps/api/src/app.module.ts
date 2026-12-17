@@ -54,7 +54,8 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
       enabled: process.env.NODE_ENV === 'production',
       appKey: process.env.OBSERVE_APP_KEY ?? '',
       appSecret: process.env.OBSERVE_APP_SECRET ?? '',
-      serviceId: 'radius-billing-core',
+      // Production reports as radius-api-production; other environments keep the old name.
+      serviceId: process.env.DEPLOY_ENV === 'production' ? 'radius-api-production' : 'radius-billing-core',
       http: { ignore: ['/health', '/ready'] },
     }),
     DatabaseModule,
