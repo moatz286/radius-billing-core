@@ -1,9 +1,9 @@
 # The portal's Cloud Run services are created here, empty, so the portal's deploy account never needs
 # permission to create services: it gets rights on these services only, and each deploy replaces the
-# image. Production is added when the portal first goes to production.
+# image. Production was added for the portal's first production release.
 
 resource "google_cloud_run_v2_service" "portal" {
-  for_each            = toset(["staging"])
+  for_each            = toset(["staging", "production"])
   name                = "radius-portal-${each.key}"
   location            = var.region
   ingress             = "INGRESS_TRAFFIC_ALL"
