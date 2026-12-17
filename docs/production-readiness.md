@@ -26,4 +26,4 @@ Run `infra/prod-preflight.sh` any time: it is read-only and lists what still blo
 3. Wider rollout provider by provider.
 
 ## Status
-- 2026-12-17: Phase 1 step 1 done (production Redis secret version 2, host swapped to the instance address). Still open: Observe keys, CORS_ORIGINS, PORTAL_BASE_URL, WG_HUB_*.
+- 2026-12-17: Done: production Redis secret (version 2); GitHub production variables CORS_ORIGINS and PORTAL_BASE_URL (Cloud Run address for the pilot: cards printed now keep pointing there); production hub VM `radius-hub-production` (34.18.27.30:51820) with WG_HUB_* set. Hub containers start working after the first production deploy pushes the `:production` images. Still open: Observe keys. Hub is a single VM (add a second before launch).

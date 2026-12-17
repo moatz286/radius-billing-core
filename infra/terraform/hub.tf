@@ -6,10 +6,10 @@
 # WireGuard peers and FreeRADIUS routers from the database, and runs the newest images. Nothing deploys
 # *to* the VM, so no deploy credential and no SSH are needed.
 #
-# One machine is a single point of failure. That is accepted for staging; production should have two.
+# One machine is a single point of failure. That is accepted for staging; production should have two before launch (see infra/hub/README.md).
 
 locals {
-  hub_environments = toset(["staging"])
+  hub_environments = toset(["staging", "production"])
 }
 
 variable "hub_machine_type" {
