@@ -26,4 +26,4 @@ Run `infra/prod-preflight.sh` any time: it is read-only and lists what still blo
 3. Wider rollout provider by provider.
 
 ## Status
-- 2026-12-17: Phase 1 not started (waiting for OK); preflight script added.
+- 2026-12-17: Phase 1 step 1 done (production Redis secret version 2, host swapped to the instance address). Still open: Observe keys, CORS_ORIGINS, PORTAL_BASE_URL, WG_HUB_*.
