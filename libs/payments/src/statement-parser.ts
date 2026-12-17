@@ -114,6 +114,16 @@ export function parseStatementOcr(ocr: OcrLine[]): ParsedStatement {
     }
     const sign = am[1] === '+' ? '+' : '-';
     const minor = toMinor(am[2], am[3]);
+    // A statement never lists a zero amount. It is a misread (small coloured digits are the usual
+    // casualty), and keeping it would make a real credit look like nothing. Flag it for the admin.
+    if (minor === 0) {
+      issues.push({
+        code: 'unreadable_amount',
+        message: 'The amount was read as zero, which a statement line never is.',
+        rawText,
+      });
+      continue;
+    }
     const amountMinor = sign === '+' ? minor : -minor;
     const desc = card.desc.join(' ');
     const trxId = TRX_RE.exec(desc)?.[1] ?? null;

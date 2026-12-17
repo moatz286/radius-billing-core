@@ -1,0 +1,26 @@
+#
+#  Caps are counted from voucher_usage, which the radacct_stop trigger keeps current as sessions
+#  close, so a check is one primary-key lookup instead of a SUM over the accounting history.
+#
+#  Both counters only reject once the cap is reached. The time counter also tells the NAS how
+#  much time is left (Session-Timeout), so a session that is already online is cut off in time.
+#  Usage counts closed sessions: a session that is still open is not in the total until it ends.
+#
+sqlcounter voucher_time {
+	sql_module_instance = sql
+	counter_name = Voucher-Session-Time
+	check_name = Max-All-Session
+	reply_name = Session-Timeout
+	key = User-Name
+	reset = never
+	query = "SELECT closed_seconds FROM voucher_usage WHERE username = '%{${key}}'"
+}
+
+sqlcounter voucher_data {
+	sql_module_instance = sql
+	counter_name = Voucher-Octets-Used
+	check_name = Max-Total-Octets
+	key = User-Name
+	reset = never
+	query = "SELECT closed_octets FROM voucher_usage WHERE username = '%{${key}}'"
+}

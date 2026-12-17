@@ -14,7 +14,9 @@ export type PaymentErrorCode =
   | 'reference_not_found'
   | 'receipt_already_decided'
   | 'reference_not_awaiting_review'
-  | 'trx_id_already_claimed';
+  | 'trx_id_already_claimed'
+  | 'reference_not_payable'
+  | 'amount_mismatch';
 
 export class PaymentError extends Error {
   constructor(
@@ -30,6 +32,15 @@ export type AutoSettleOutcome =
   | { outcome: 'settled'; checks: Check[]; statementLineId: string }
   | { outcome: 'review'; checks: Check[]; suggestReject: boolean }
   | { outcome: 'skipped'; reason: 'receipt_already_decided' | 'already_paid' | 'reference_not_awaiting_review' };
+
+export interface ProviderPayment {
+  /** The provider's id, e.g. 'generic-hmac'. */
+  provider: string;
+  /** Their id for this payment, kept on the ledger row. */
+  providerRef: string;
+  /** What they say was paid, in minor units. It must equal what the reference asks for. */
+  amountMinor: number;
+}
 
 export type ApproveOutcome = { outcome: 'settled' | 'already_settled' };
 
@@ -149,6 +160,40 @@ export class PaymentService {
         actor: adminId,
         method: 'manual',
         line: fits.length === 1 ? fits[0] : null,
+      });
+      return { outcome: 'settled' };
+    });
+  }
+
+  /**
+   * An online provider says this reference was paid. Settles it with no receipt, in one transaction.
+   * A repeat for a reference that is already paid is a safe no-op. A wrong amount, or a reference that
+   * is cancelled or past its expiry, is refused so a person can look at it: the money is not lost,
+   * the callback is kept.
+   */
+  settleByProvider(referenceId: string, paid: ProviderPayment): Promise<ApproveOutcome> {
+    return this.uow.run(async (repo) => {
+      const reference = await repo.getReference(referenceId, true);
+      if (!reference) throw new PaymentError('reference_not_found', 'Reference not found.');
+      if (reference.status === 'PAID') return { outcome: 'already_settled' };
+      if (reference.status === 'CANCELLED' || reference.status === 'EXPIRED' || this.clock() >= reference.expiresAt) {
+        throw new PaymentError('reference_not_payable', 'The reference is cancelled or expired.');
+      }
+      if (paid.amountMinor !== reference.amountMinor) {
+        throw new PaymentError('amount_mismatch', 'The amount paid differs from the amount owed.');
+      }
+      await repo.setReferenceStatus(reference.id, 'PAID');
+      await repo.closePendingReceipts(reference.id, paid.provider, `Paid through ${paid.provider}`);
+      await repo.recordProviderPayment(reference.transactionId, paid.provider, paid.providerRef);
+      await this.effect(repo, reference);
+      await repo.recordAudit({
+        tenantId: reference.tenantId,
+        action: 'payment.settled',
+        referenceId: reference.id,
+        receiptId: null,
+        actor: paid.provider,
+        method: 'provider',
+        providerRef: paid.providerRef,
       });
       return { outcome: 'settled' };
     });

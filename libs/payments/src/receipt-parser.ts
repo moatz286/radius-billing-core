@@ -37,7 +37,8 @@ export interface ReceiptIssue {
     | 'ambiguous_amount'
     | 'missing_date'
     | 'missing_time'
-    | 'missing_accounts';
+    | 'missing_accounts'
+    | 'conflicting_reads';
   message: string;
 }
 

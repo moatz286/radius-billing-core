@@ -13,6 +13,7 @@ enum Role {
   TENANT_ADMIN
   RESELLER
 }
+
 enum VoucherStatus {
   UNUSED
   ACTIVE
@@ -21,25 +22,30 @@ enum VoucherStatus {
   DISABLED
   REFUNDED
 }
+
 enum TxType {
   TOPUP
   VOUCHER_SALE
   ONLINE_SALE
   REFUND
   ADJUSTMENT
+  SUBSCRIPTION
 }
+
 enum TxStatus {
   PENDING
   SUCCEEDED
   FAILED
   REVERSED
 }
+
 enum BatchStatus {
   PENDING
   GENERATING
   READY
   FAILED
 }
+
 enum CallbackStatus {
   RECEIVED
   VERIFIED
@@ -55,75 +61,162 @@ model Tenant {
   status    String   @default("ACTIVE")
   settings  Json     @default("{}")
   createdAt DateTime @default(now())
+  /// The super admin who created the provider; null for one that signed up itself, which every super admin sees.
+  createdById String? @db.Uuid
+
+  @@index([createdById])
 }
 
 model User {
-  id           String   @id @default(uuid()) @db.Uuid
-  tenantId     String?  @db.Uuid          // null for SUPER_ADMIN
-  resellerId   String?  @unique @db.Uuid  // set when role = RESELLER
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String?   @db.Uuid // null for SUPER_ADMIN
+  resellerId   String?   @unique @db.Uuid // set when role = RESELLER
   role         Role
-  email        String   @unique
-  passwordHash String                      // argon2id
-  locale       String   @default("ar")
-  isActive     Boolean  @default(true)
+  email        String    @unique
+  passwordHash String // argon2id
+  locale       String    @default("ar")
+  isActive     Boolean   @default(true)
   lastLoginAt  DateTime?
+  staffRoleId  String?   @db.Uuid // a TENANT_ADMIN with a role may do only what it lists; without one, everything
+  createdAt    DateTime  @default(now())
+}
+
+/// A set of things an administrator may do (see the permission catalog in the code), for staff who should not have the keys to everything.
+model StaffRole {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  name        String
+  description String?
+  permissions String[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([tenantId, name])
+}
+
+// A cashier's till session. Raw SQL adds a partial unique index: one open shift per user
+// ("userId" WHERE "closedAt" IS NULL). Totals are computed from the transactions linked to it;
+// expectedCash is frozen when the shift closes.
+model Shift {
+  id           String        @id @default(uuid()) @db.Uuid
+  tenantId     String        @db.Uuid
+  userId       String        @db.Uuid
+  resellerId   String?       @db.Uuid
+  openedAt     DateTime      @default(now())
+  closedAt     DateTime?
+  openingFloat Decimal       @db.Decimal(14, 2)
+  countedCash  Decimal?      @db.Decimal(14, 2)
+  expectedCash Decimal?      @db.Decimal(14, 2)
+  notes        String?
+  transactions Transaction[]
+
+  @@index([tenantId, openedAt])
+  @@index([userId, openedAt])
+}
+
+// A bearer token revoked by sign-out, kept only until it would have expired anyway.
+model RevokedToken {
+  jti       String   @id
+  userId    String   @db.Uuid
+  expiresAt DateTime
+  revokedAt DateTime @default(now())
+
+  @@index([expiresAt])
 }
 
 model Reseller {
-  id          String   @id @default(uuid()) @db.Uuid
-  tenantId    String   @db.Uuid
-  parentId    String?  @db.Uuid
-  path        String                       // materialized path: /rootId/childId/
+  id          String  @id @default(uuid()) @db.Uuid
+  tenantId    String  @db.Uuid
+  parentId    String? @db.Uuid
+  path        String // materialized path: /rootId/childId/
   name        String
   phone       String?
-  balance     Decimal  @default(0) @db.Decimal(14, 2)
-  creditLimit Decimal  @default(0) @db.Decimal(14, 2)
-  discountPct Decimal  @default(0) @db.Decimal(5, 2)
-  isActive    Boolean  @default(true)
+  balance     Decimal @default(0) @db.Decimal(14, 2)
+  creditLimit Decimal @default(0) @db.Decimal(14, 2)
+  discountPct Decimal @default(0) @db.Decimal(5, 2)
+  isActive    Boolean @default(true)
+
   @@index([tenantId, path])
 }
 
-// Mapped onto FreeRADIUS's own `nas` table so read_clients = yes works with no sync.
+// Mapped onto FreeRADIUS's own `nas` table, so read_clients = yes needs no separate client list.
+// FreeRADIUS reads it when it starts or receives SIGHUP: a new device takes effect after a reload.
 model NasDevice {
-  id          Int     @id @default(autoincrement())
-  nasname     String  @unique              // = WireGuard tunnel IP, e.g. 10.200.1.2
-  shortname   String
-  type        String  @default("other")
-  secret      String                       // RADIUS shared secret (FreeRADIUS needs plaintext)
-  tenantId    String  @db.Uuid
-  tunnelIp    String                       // used for CoA/PoD and API; never NAS-IP-Address
-  wgPublicKey String  @unique
-  apiUser     String?
-  apiPassEnc  String?                      // AES-256-GCM
-  apiPort     Int     @default(8729)
-  lastSeenAt  DateTime?
-  isActive    Boolean @default(true)
+  id            Int       @id @default(autoincrement())
+  nasname       String    @unique // = WireGuard tunnel IP, e.g. 10.200.1.2
+  shortname     String
+  type          String    @default("other")
+  secret        String // RADIUS shared secret (FreeRADIUS needs plaintext)
+  tenantId      String    @db.Uuid
+  tunnelIp      String // used for CoA/PoD and API; never NAS-IP-Address
+  wgPublicKey   String    @unique
+  apiUser       String?
+  apiPassEnc    String? // AES-256-GCM
+  apiPort       Int       @default(8729)
+  lastSeenAt    DateTime? // last time the router answered a probe (the net-worker writes it)
+  // The net-worker's latest look at the router over its API (see docs/devices.md).
+  lastProbeAt   DateTime?
+  probeOk       Boolean?
+  probeError    String?
+  rosVersion    String?
+  boardName     String?
+  uptimeSeconds Int?
+  cpuLoad       Int?
+  isActive      Boolean   @default(true)
   // Columns of FreeRADIUS' stock nas table; client_query selects `server`.
-  ports       Int?
-  server      String?
-  community   String?
-  description String?
+  ports         Int?
+  server        String?
+  community     String?
+  description   String?
+  // Where it stands: a label to group by, and a point on the map (both coordinates, or neither).
+  groupId       String?   @db.Uuid
+  latitude      Float?
+  longitude     Float?
+  address       String?
+  // Remote Winbox: the hub forwards this public port to the router's Winbox until `winboxUntil` (see docs/monitoring.md).
+  winboxPort    Int?      @unique
+  winboxUntil   DateTime?
+  // The tunnel as the hub sees it (the hub's reconcile pass writes these every minute).
+  wgHandshakeAt DateTime?
+  wgRxBytes     BigInt?
+  wgTxBytes     BigInt?
+  wgCheckedAt   DateTime?
+
   @@index([tenantId])
+  @@index([tenantId, groupId])
   @@map("nas")
 }
 
 model Plan {
-  id              String  @id @default(uuid()) @db.Uuid
-  tenantId        String  @db.Uuid
-  code            String
-  name            String
-  price           Decimal @db.Decimal(14, 2)
-  validitySeconds Int                      // wall-clock life, starts at first login
-  uptimeSeconds   Int?                     // total online time (Max-All-Session)
-  dataMiB         BigInt?                  // total data cap
-  downKbps        Int
-  upKbps          Int
-  simultaneousUse Int     @default(1)
-  macBind         Boolean @default(false)
-  idleTimeout     Int?
-  interimInterval Int     @default(300)
-  radiusGroup     String  @unique          // e.g. plan_ab12cd34
-  isActive        Boolean @default(true)
+  id                     String  @id @default(uuid()) @db.Uuid
+  tenantId               String  @db.Uuid
+  code                   String
+  name                   String
+  price                  Decimal @db.Decimal(14, 2)
+  validitySeconds        Int // wall-clock life, starts at first login
+  uptimeSeconds          Int? // total online time (Max-All-Session)
+  dataMiB                BigInt? // total data cap
+  downKbps               Int
+  upKbps                 Int
+  simultaneousUse        Int     @default(1)
+  macBind                Boolean @default(false)
+  idleTimeout            Int?
+  interimInterval        Int     @default(300)
+  // Burst (MikroTik): above the plan speed for a short time. All five are set, or none (a CHECK in the database).
+  burstDownKbps          Int?
+  burstUpKbps            Int?
+  burstThresholdDownKbps Int?
+  burstThresholdUpKbps   Int?
+  burstTimeSeconds       Int?
+  // Fair use: after this much data in the period the subscriber slows to this speed (all three, or none; a CHECK in the database).
+  fupAfterMiB            Int?
+  fupDownKbps            Int?
+  fupUpKbps              Int?
+  // Speed windows (Khartoum time), e.g. a night boost: [{ from: "00:00", to: "06:00", downKbps, upKbps }]. At most four, never overlapping.
+  speedWindows           Json    @default("[]")
+  radiusGroup            String  @unique // e.g. plan_ab12cd34
+  isActive               Boolean @default(true)
+
   @@unique([tenantId, code])
 }
 
@@ -134,10 +227,13 @@ model VoucherBatch {
   planId     String      @db.Uuid
   quantity   Int
   status     BatchStatus @default(PENDING)
-  layout     String      @default("A4")    // A4 | T58 | T80
+  layout     String      @default("A4") // A4 | T58 | T80
+  outletId   String?     @db.Uuid // the sales outlet the cards were handed to
   pdfKey     String?
   createdBy  String      @db.Uuid
   createdAt  DateTime    @default(now())
+
+  @@index([outletId])
 }
 
 model Voucher {
@@ -146,13 +242,18 @@ model Voucher {
   batchId     String?       @db.Uuid
   planId      String        @db.Uuid
   resellerId  String?       @db.Uuid
-  username    String        @unique        // the printed code, globally unique
+  username    String        @unique // the printed code, globally unique
   status      VoucherStatus @default(UNUSED)
   boundMac    String?
   soldAt      DateTime?
   activatedAt DateTime?
   expiresAt   DateTime?
+  /// Set when an administrator deletes the card: the login is removed, the row stays as the record.
+  deletedAt   DateTime?
+  deletedBy   String?       @db.Uuid
   createdAt   DateTime      @default(now())
+
+  @@index([tenantId, deletedAt])
   @@index([tenantId, status])
   @@index([batchId])
   @@index([resellerId, createdAt])
@@ -180,12 +281,20 @@ model Transaction {
   balanceAfter   Decimal? @db.Decimal(14, 2)
   voucherId      String?  @db.Uuid
   batchId        String?  @db.Uuid
-  provider       String?                   // online sales
+  provider       String? // online sales
   providerRef    String?
-  portalContext  Json?                     // {planId, mac, nasId, ip}
+  portalContext  Json? // {planId, mac, nasId, ip}
   idempotencyKey String   @unique
   meta           Json?
+  createdBy      String?  @db.Uuid // the user who made the sale, adjustment or refund
+  shiftId        String?  @db.Uuid // the cashier's open shift when the sale was made
+  subscriberId   String?  @db.Uuid // a subscription activation or renewal
+  shift          Shift?   @relation(fields: [shiftId], references: [id], onDelete: Restrict)
   createdAt      DateTime @default(now())
+
+  @@index([shiftId])
+  @@index([subscriberId])
+  @@index([tenantId, createdBy, createdAt])
   @@index([tenantId, createdAt])
   @@index([resellerId, createdAt])
   @@index([provider, providerRef])
@@ -204,7 +313,8 @@ model PaymentCallback {
   error           String?
   receivedAt      DateTime       @default(now())
   processedAt     DateTime?
-  @@unique([provider, providerEventId])   // webhook idempotency
+
+  @@unique([provider, providerEventId]) // webhook idempotency
 }
 
 model Radcheck {
@@ -213,66 +323,78 @@ model Radcheck {
   attribute String @default("")
   op        String @default(":=") @db.VarChar(2)
   value     String @default("")
+
   @@unique([username, attribute])
   @@map("radcheck")
 }
+
 model Radreply {
   id        Int    @id @default(autoincrement())
   username  String @default("")
   attribute String @default("")
   op        String @default("=") @db.VarChar(2)
   value     String @default("")
+
   @@index([username])
   @@map("radreply")
 }
+
 model Radusergroup {
   id        Int    @id @default(autoincrement())
   username  String @default("")
   groupname String @default("")
   priority  Int    @default(0)
+
   @@unique([username, groupname])
   @@map("radusergroup")
 }
+
 model Radgroupcheck {
   id        Int    @id @default(autoincrement())
   groupname String @default("")
   attribute String @default("")
   op        String @default(":=") @db.VarChar(2)
   value     String @default("")
+
   @@index([groupname])
   @@map("radgroupcheck")
 }
+
 model Radgroupreply {
   id        Int    @id @default(autoincrement())
   groupname String @default("")
   attribute String @default("")
   op        String @default("=") @db.VarChar(2)
   value     String @default("")
+
   @@index([groupname])
   @@map("radgroupreply")
 }
+
 model Radpostauth {
-  id       BigInt   @id @default(autoincrement())
-  username String
-  pass     String?
-  reply    String?
+  id               BigInt   @id @default(autoincrement())
+  username         String
+  pass             String?
+  reply            String?
   calledstationid  String?
   callingstationid String?
-  authdate DateTime @default(now()) @db.Timestamptz(6)
+  authdate         DateTime @default(now()) @db.Timestamptz(6)
+
   @@index([username, authdate])
   @@map("radpostauth")
 }
+
 // Read-only mirror. The real table is partitioned by month and created by
 // hand-written SQL in the first migration; prisma.config.ts lists it under
 // tables.external so Prisma never generates DDL for it.
 model Radacct {
-  radacctid          BigInt   @default(autoincrement())
+  radacctid          BigInt    @default(autoincrement())
   acctsessionid      String
   acctuniqueid       String
   username           String?
-  nasipaddress       String   @db.Inet
+  nasipaddress       String    @db.Inet
   nasportid          String?
-  acctstarttime      DateTime @db.Timestamptz(6)
+  acctstarttime      DateTime  @db.Timestamptz(6)
   acctupdatetime     DateTime? @db.Timestamptz(6)
   acctstoptime       DateTime? @db.Timestamptz(6)
   acctinterval       Int?
@@ -282,7 +404,8 @@ model Radacct {
   calledstationid    String?
   callingstationid   String?
   acctterminatecause String?
-  framedipaddress    String?  @db.Inet
+  framedipaddress    String?   @db.Inet
+
   @@id([radacctid, acctstarttime])
   @@map("radacct")
 }
@@ -366,7 +489,7 @@ model BankStatementLine {
   rawText     String
   lineHash    String
   status      LineStatus @default(UNMATCHED)
-  confirmedAt DateTime?  // set when an admin confirms the OCR reading
+  confirmedAt DateTime? // set when an admin confirms the OCR reading
   confirmedBy String?    @db.Uuid
   receiptId   String?    @unique @db.Uuid
   createdAt   DateTime   @default(now())
@@ -437,4 +560,500 @@ model RadacctArchive {
   droppedAt     DateTime?    @map("dropped_at") @db.Timestamptz(6)
 
   @@map("radacct_archive")
+}
+
+// ---- Commands to network devices ----
+// The API and the job-worker write here; the net-worker, which can reach the devices, delivers.
+// An outbox, so the writers need no path to the devices and a command survives a restart.
+enum SessionCommandKind {
+  DISCONNECT // end a session (Packet of Disconnect)
+  SET_LIMITS // change a live session's limits (Change of Authorization)
+}
+
+enum SessionCommandStatus {
+  PENDING
+  CLAIMED // picked up by a worker; returns to PENDING if the worker dies
+  ACKED // the device did it
+  GONE // the device had no such session: already over, which is what was wanted
+  REJECTED // the device refused
+  FAILED // gave up after the retries
+}
+
+model SessionCommand {
+  id            String               @id @default(uuid()) @db.Uuid
+  tenantId      String               @db.Uuid
+  kind          SessionCommandKind
+  status        SessionCommandStatus @default(PENDING)
+  username      String
+  acctSessionId String
+  /// The device's tunnel address (nas.nasname).
+  nasIp         String
+  /// SET_LIMITS: { sessionTimeout?: seconds, rateLimit?: "up/down" }
+  payload       Json?
+  /// Why: admin, voucher-disabled, voucher-expired, voucher-depleted, plan-changed
+  reason        String
+  requestedBy   String
+  attempts      Int                  @default(0)
+  nextAttemptAt DateTime             @default(now()) @db.Timestamptz(6)
+  claimedAt     DateTime?            @db.Timestamptz(6)
+  lastError     String?
+  createdAt     DateTime             @default(now()) @db.Timestamptz(6)
+  finishedAt    DateTime?            @db.Timestamptz(6)
+
+  @@index([status, nextAttemptAt])
+  @@index([tenantId, createdAt])
+}
+
+enum SubscriberStatus {
+  PENDING // created, never activated: cannot log in yet
+  ACTIVE
+  EXPIRED
+  DISABLED
+  TRASHED // deleted, kept for a while so it can be restored; the login stays closed
+}
+
+enum SubscriberDisabledReason {
+  ADMIN
+  DEBT
+}
+
+enum SubscriberService {
+  PPPOE
+  HOTSPOT
+}
+
+/// A customer with a standing login (PPPoE or hotspot) who renews a plan, unlike a voucher, which is used once.
+/// The login itself lives in radcheck / radusergroup under `username`, exactly as a voucher's does.
+model Subscriber {
+  id                String                    @id @default(uuid()) @db.Uuid
+  tenantId          String                    @db.Uuid
+  resellerId        String?                   @db.Uuid
+  planId            String                    @db.Uuid
+  username          String                    @unique // the RADIUS login; lowercase, unique across vouchers too
+  fullName          String
+  phone             String?
+  address           String?
+  notes             String?
+  service           SubscriberService         @default(PPPOE)
+  status            SubscriberStatus          @default(PENDING)
+  staticIp          String? // Framed-IP-Address
+  boundMac          String? // Calling-Station-Id
+  activatedAt       DateTime? // first activation
+  expiresAt         DateTime?
+  balance           Decimal                   @default(0) @db.Decimal(14, 2) // credit when positive, debt when negative
+  debtSince         DateTime? // when the balance last went below zero
+  disabledReason    SubscriberDisabledReason?
+  trashedAt         DateTime?
+  trashedBy         String?                   @db.Uuid
+  groupId           String?                   @db.Uuid // a label for the provider's own organising (area, tower, ...)
+  autoRenew         Boolean                   @default(false) // renew from the balance when the period ends
+  autoRenewError    String? // why the last automatic renewal did not happen
+  autoRenewFailedAt DateTime?
+  createdAt         DateTime                  @default(now())
+  updatedAt         DateTime                  @updatedAt
+
+  @@index([tenantId, status])
+  @@index([tenantId, expiresAt])
+  @@index([resellerId, createdAt])
+  @@index([planId])
+  @@index([tenantId, debtSince])
+  @@index([autoRenew, expiresAt])
+  @@index([tenantId, groupId])
+}
+
+/// A provider's label for sets of subscribers (a neighbourhood, a tower, a school): to filter by and to act on in bulk.
+model SubscriberGroup {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  name      String
+  notes     String?
+  createdAt DateTime @default(now())
+
+  @@unique([tenantId, name])
+}
+
+enum SubscriberEntryKind {
+  TOPUP // the customer paid in (credit)
+  DEBT // an amount the customer owes was recorded
+  RENEWAL // a renewal was paid from the balance
+  ADDON // an add-on package was paid from the balance
+  REFUND // a renewal or add-on that was paid from the balance was taken back
+}
+
+/// A subscriber's own ledger: every change of `balance`, append-only (corrections are new rows).
+model SubscriberEntry {
+  id             String              @id @default(uuid()) @db.Uuid
+  tenantId       String              @db.Uuid
+  subscriberId   String              @db.Uuid
+  kind           SubscriberEntryKind
+  amount         Decimal             @db.Decimal(14, 2) // signed: credit positive, debt negative
+  balanceAfter   Decimal             @db.Decimal(14, 2)
+  note           String?
+  transactionId  String?             @db.Uuid // the renewal this paid for
+  shiftId        String?             @db.Uuid // the cashier's open shift when money was taken in
+  method         String? // how a top-up was paid: CASH or TRANSFER
+  idempotencyKey String              @unique
+  createdBy      String?             @db.Uuid
+  createdAt      DateTime            @default(now())
+
+  @@index([subscriberId, createdAt])
+  @@index([tenantId, createdAt])
+  @@index([shiftId])
+}
+
+/// A hand-made change of a subscriber's usage or quota, one row per Idempotency-Key so a retry is not applied twice.
+model SubscriberUsageChange {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @db.Uuid
+  subscriberId   String   @db.Uuid
+  action         String // usage | quota
+  request        Json // what was asked, to tell a retry from a different request using the same key
+  idempotencyKey String   @unique
+  createdBy      String?  @db.Uuid
+  createdAt      DateTime @default(now())
+
+  @@index([subscriberId, createdAt])
+}
+
+/// Extra data and/or time a subscriber can buy on top of the plan during the current period (lost at the next renewal).
+model AddOn {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @db.Uuid
+  code         String
+  name         String
+  price        Decimal  @db.Decimal(14, 2)
+  extraMiB     Int?
+  extraSeconds Int?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  @@unique([tenantId, code])
+}
+
+/// A provider's label for sets of devices (a district, a site, a mast), to filter by.
+model NasGroup {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  name      String
+  notes     String?
+  createdAt DateTime @default(now())
+
+  @@unique([tenantId, name])
+}
+
+/// How a voucher card looks when printed: a size, colours, the text and which plan details to show. `config` is validated by the API.
+model CardDesign {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  name      String
+  layout    String   @default("A4") // A4 (a sheet of cards) | T58 | T80 (a thermal roll, one card a row)
+  config    Json
+  isDefault Boolean  @default(false) // at most one per provider (a unique index in the database)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, name])
+}
+
+/// A shop or point that cards are handed to for selling. Belongs to the provider, or to one distributor (resellerId).
+model Outlet {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @db.Uuid
+  resellerId String?  @db.Uuid
+  name       String
+  phone      String?
+  address    String?
+  notes      String?
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+
+  @@unique([tenantId, name])
+  @@index([resellerId])
+}
+
+enum MessageKind {
+  EXPIRY_SOON
+  EXPIRED
+  DEBT_SUSPENDED
+  TEST
+  CARD
+}
+
+enum MessageStatus {
+  PENDING
+  SENDING
+  SENT
+  FAILED
+  SKIPPED // not sent on purpose: no usable phone number, or reminders were switched off before it went out
+}
+
+/// One text message to a customer: queued by the job-worker, sent through the provider's chosen gateway, and kept as the send log.
+model MessageLog {
+  id            String        @id @default(uuid()) @db.Uuid
+  tenantId      String        @db.Uuid
+  subscriberId  String?       @db.Uuid // no foreign key: the log outlives a deleted subscriber
+  username      String?
+  phone         String?
+  kind          MessageKind
+  status        MessageStatus @default(PENDING)
+  body          String
+  provider      String?
+  providerRef   String? // the gateway's own id for the message
+  error         String?
+  attempts      Int           @default(0)
+  nextAttemptAt DateTime      @default(now())
+  claimedAt     DateTime?
+  /// What this message is for ("expiry-soon:<subscriber>:<period end>"), so the same reminder is never queued twice.
+  dedupeKey     String?
+  createdAt     DateTime      @default(now())
+  sentAt        DateTime?
+
+  @@unique([tenantId, dedupeKey])
+  @@index([tenantId, createdAt])
+  @@index([status, nextAttemptAt])
+  @@index([tenantId, subscriberId])
+}
+
+enum SignupStatus {
+  NEW
+  CONTACTED
+  APPROVED
+  REJECTED
+}
+
+/// A company asking for a provider account on the platform, from the public sign-up page. A super admin follows it up and, when it is approved, creates the provider.
+model SignupRequest {
+  id           String       @id @default(uuid()) @db.Uuid
+  companyName  String
+  contactName  String
+  email        String
+  phone        String
+  tier         String?
+  desiredSlug  String?
+  message      String?
+  status       SignupStatus @default(NEW)
+  note         String?
+  handledBy    String?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  @@index([status, createdAt])
+  @@index([email, createdAt])
+}
+
+enum ProviderInvoiceStatus {
+  OPEN
+  PAID
+  VOID
+}
+
+/// What a provider pays the platform: its package and monthly price. A provider without a row is not billed (created by a super admin by hand).
+model ProviderBilling {
+  tenantId         String   @id @db.Uuid
+  tier             String
+  price            Decimal  @db.Decimal(14, 2)
+  /// Days after an invoice's due date before the provider is suspended.
+  graceDays        Int      @default(3)
+  /// Whether the job issues next month's invoice by itself.
+  autoInvoice      Boolean  @default(true)
+  /// True while the provider is suspended by this billing (not by hand), so paying lifts it.
+  suspendedForDebt Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+/// One month of a provider's package. The first one is issued at sign-up and is due after a trial.
+model ProviderInvoice {
+  id          String                @id @default(uuid()) @db.Uuid
+  tenantId    String                @db.Uuid
+  tier        String
+  amount      Decimal               @db.Decimal(14, 2)
+  periodStart DateTime
+  periodEnd   DateTime
+  dueAt       DateTime
+  status      ProviderInvoiceStatus @default(OPEN)
+  paidAt      DateTime?
+  method      String?
+  reference   String?
+  note        String?
+  recordedBy  String?
+  createdAt   DateTime              @default(now())
+
+  @@unique([tenantId, periodStart])
+  @@index([status, dueAt])
+  @@index([tenantId, periodStart])
+}
+
+enum ProviderPaymentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+/// Where a super admin's providers send their package payments: shown to the providers that super admin owns.
+model PlatformAccount {
+  ownerId       String   @id @db.Uuid
+  bankName      String
+  accountName   String
+  accountNumber String
+  note          String?
+  updatedAt     DateTime @updatedAt
+}
+
+/// A provider's proof that it paid one of its package invoices: a receipt picture and the bank reference, for the platform owner to accept or refuse.
+/// The partial unique indexes (see the migration) allow one waiting receipt per invoice and one live use of a reference.
+model ProviderPayment {
+  id           String                @id @default(uuid()) @db.Uuid
+  tenantId     String                @db.Uuid
+  invoiceId    String                @db.Uuid
+  amount       Decimal               @db.Decimal(14, 2)
+  reference    String
+  note         String?
+  storageKey   String
+  mimeType     String
+  sizeBytes    Int
+  sha256       String
+  status       ProviderPaymentStatus @default(PENDING)
+  rejectReason String?
+  submittedBy  String
+  decidedBy    String?
+  decidedAt    DateTime?
+  createdAt    DateTime              @default(now())
+
+  @@index([tenantId, createdAt])
+  @@index([status, createdAt])
+}
+
+/// Money a provider spent (rent, bandwidth, salaries...), to set against the takings in the financial report.
+model Expense {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  category  String
+  amount    Decimal  @db.Decimal(14, 2)
+  note      String?
+  spentOn   DateTime @db.Date // a Khartoum calendar day
+  createdBy String?  @db.Uuid
+  createdAt DateTime @default(now())
+
+  @@index([tenantId, spentOn])
+}
+
+enum ExtensionStatus {
+  ACTIVE // granted and not yet paid for
+  SETTLED // the subscriber renewed afterwards
+  ENDED // ran out without a renewal
+  CANCELLED // an administrator took it back
+}
+
+/// A temporary extension: access given before the subscriber has paid. The renewal that follows counts from the real end date.
+model SubscriberExtension {
+  id                String          @id @default(uuid()) @db.Uuid
+  tenantId          String          @db.Uuid
+  subscriberId      String          @db.Uuid
+  previousExpiresAt DateTime? // the paid period's real end (null: never paid)
+  extendedUntil     DateTime
+  reason            String?
+  status            ExtensionStatus @default(ACTIVE)
+  grantedBy         String?         @db.Uuid
+  createdAt         DateTime        @default(now())
+  closedAt          DateTime?
+
+  @@index([subscriberId, createdAt])
+  @@index([tenantId, createdAt])
+  @@index([status, extendedUntil])
+}
+
+/// A notice shown on the hotspot login page for a period.
+model HotspotAnnouncement {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @db.Uuid
+  title     String
+  body      String
+  startsAt  DateTime?
+  endsAt    DateTime?
+  isActive  Boolean   @default(true)
+  createdBy String?   @db.Uuid
+  createdAt DateTime  @default(now())
+
+  @@index([tenantId, isActive])
+}
+
+/// One look at a router by the net-worker, kept for the device's monitoring history.
+model NasProbeSample {
+  id            BigInt   @id @default(autoincrement())
+  nasId         Int
+  at            DateTime @default(now())
+  ok            Boolean
+  cpuLoad       Int?
+  uptimeSeconds Int?
+  error         String?
+
+  @@index([nasId, at])
+}
+
+enum TicketStatus {
+  OPEN
+  ANSWERED
+  CLOSED
+}
+
+enum TicketAuthor {
+  SUBSCRIBER
+  STAFF
+}
+
+/// A support request a subscriber opens from the customer app; the provider's staff answer it.
+model SupportTicket {
+  id            String       @id @default(uuid()) @db.Uuid
+  tenantId      String       @db.Uuid
+  subscriberId  String       @db.Uuid
+  subject       String
+  status        TicketStatus @default(OPEN)
+  lastMessageAt DateTime     @default(now())
+  createdAt     DateTime     @default(now())
+  closedAt      DateTime?
+  messages      SupportMessage[]
+
+  @@index([tenantId, status, lastMessageAt])
+  @@index([subscriberId, createdAt])
+}
+
+model SupportMessage {
+  id        String        @id @default(uuid()) @db.Uuid
+  ticketId  String        @db.Uuid
+  ticket    SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  author    TicketAuthor
+  /// The staff member's user id; null for the subscriber.
+  authorId  String?       @db.Uuid
+  body      String
+  createdAt DateTime      @default(now())
+
+  @@index([ticketId, createdAt])
+}
+
+/// A question and answer the provider shows customers in the app.
+model Faq {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  question  String
+  answer    String
+  sortOrder Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  @@index([tenantId, isActive, sortOrder])
+}
+
+/// A notice the platform owner shows every provider's staff (maintenance, what is new).
+model PlatformNotice {
+  id        String    @id @default(uuid()) @db.Uuid
+  title     String
+  body      String
+  startsAt  DateTime?
+  endsAt    DateTime?
+  isActive  Boolean   @default(true)
+  createdBy String?   @db.Uuid
+  createdAt DateTime  @default(now())
+
+  @@index([isActive, endsAt])
 }

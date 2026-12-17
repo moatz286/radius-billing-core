@@ -17,6 +17,7 @@ interface Data {
   lines: Map<string, StatementLineRecord & { receiptId?: string | null }>;
   settings: Map<string, TenantPaymentSettings>;
   audit: AuditEntry[];
+  providerPayments: { transactionId: string; provider: string; providerRef: string }[];
 }
 
 const emptyData = (): Data => ({
@@ -25,6 +26,7 @@ const emptyData = (): Data => ({
   lines: new Map(),
   settings: new Map(),
   audit: [],
+  providerPayments: [],
 });
 
 /** Test double for the storage port. A failed transaction rolls back fully. */
@@ -91,6 +93,17 @@ export class InMemoryPaymentStore implements PaymentUnitOfWork {
         const l = this.data.lines.get(lineId)!;
         l.status = 'MATCHED';
         l.receiptId = receiptId;
+      },
+      recordProviderPayment: async (transactionId, provider, providerRef) => {
+        this.data.providerPayments.push({ transactionId, provider, providerRef });
+      },
+      closePendingReceipts: async (referenceId, _by, reason) => {
+        for (const r of this.data.receipts.values()) {
+          if (r.referenceId === referenceId && r.decision === 'PENDING') {
+            r.decision = 'REJECTED';
+            r.rejectReason = reason;
+          }
+        }
       },
       recordAudit: async (entry) => {
         this.data.audit.push(entry);

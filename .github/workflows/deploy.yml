@@ -18,9 +18,15 @@ env:
   # GitHub repository (or environment) variables, not secrets:
   #   GCP_PROJECT_ID, GCP_REGION, GAR_REPOSITORY (Artifact Registry repo name),
   #   GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_SERVICE_ACCOUNT
-  # Optional: CLOUD_SQL_INSTANCE (project:region:name), VPC_CONNECTOR,
+  # Optional (infra/terraform outputs these): CLOUD_SQL_INSTANCE (project:region:name),
+  #           VPC_NETWORK + VPC_SUBNET (Direct VPC egress, needed for Redis),
+  #           GCP_RUN_SERVICE_ACCOUNT (runtime identity),
   #           RADACCT_RETENTION_MODE (off|dry-run|archive|drop; default dry-run),
-  #           RADACCT_ARCHIVE_BUCKET (required for archive and drop)
+  #           RADACCT_ARCHIVE_BUCKET (required for archive and drop),
+  #           RECEIPTS_BUCKET (required: the API stores payment receipts there),
+  #           CORS_ORIGINS (comma-separated browser origins allowed to call the API),
+  #           PORTAL_BASE_URL (where the customer portal is served; the QR code on printed cards opens its page),
+  #           WG_HUB_PUBLIC_KEY, WG_HUB_ENDPOINT, WG_HUB_TUNNEL_IP (infra/terraform `hub` output; per environment)
   DEPLOY_ENV: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
 
 jobs:
@@ -40,6 +46,9 @@ jobs:
           - { name: api, app: api, target: runner }
           - { name: job-worker, app: job-worker, target: runner }
           - { name: migrate, app: api, target: migrate }
+          # Run on the hub VM, not Cloud Run (infra/hub). The VM pulls the moving :staging / :production tag.
+          - { name: net-worker, app: net-worker, target: runner, hub: true }
+          - { name: freeradius, context: infra/freeradius, hub: true }
     steps:
       - uses: actions/checkout@v4
       - uses: google-github-actions/auth@v2
@@ -51,11 +60,15 @@ jobs:
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
-          context: .
+          context: ${{ matrix.context || '.' }}
           target: ${{ matrix.target }}
-          build-args: APP=${{ matrix.app }}
+          build-args: |
+            APP=${{ matrix.app }}
+            WITH_OCR=${{ matrix.ocr || 'false' }}
           push: true
-          tags: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.GAR_REPOSITORY }}/radius-${{ matrix.name }}:${{ github.sha }}
+          tags: |
+            ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.GAR_REPOSITORY }}/radius-${{ matrix.name }}:${{ github.sha }}
+            ${{ matrix.hub && format('{0}-docker.pkg.dev/{1}/{2}/radius-{3}:{4}', vars.GCP_REGION, vars.GCP_PROJECT_ID, vars.GAR_REPOSITORY, matrix.name, env.DEPLOY_ENV) || '' }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
@@ -83,7 +96,8 @@ jobs:
           FLAGS=(--region "${{ vars.GCP_REGION }}" --image "$IMAGE" --max-retries 0 --task-timeout 600s
                  --set-secrets "DATABASE_URL=radius-database-url-${DEPLOY_ENV}:latest")
           if [ -n "${{ vars.CLOUD_SQL_INSTANCE }}" ]; then FLAGS+=(--set-cloudsql-instances "${{ vars.CLOUD_SQL_INSTANCE }}"); fi
-          if [ -n "${{ vars.VPC_CONNECTOR }}" ]; then FLAGS+=(--vpc-connector "${{ vars.VPC_CONNECTOR }}"); fi
+          if [ -n "${{ vars.VPC_NETWORK }}" ]; then FLAGS+=(--network "${{ vars.VPC_NETWORK }}" --subnet "${{ vars.VPC_SUBNET }}" --vpc-egress private-ranges-only); fi
+          if [ -n "${{ vars.GCP_RUN_SERVICE_ACCOUNT }}" ]; then FLAGS+=(--service-account "${{ vars.GCP_RUN_SERVICE_ACCOUNT }}"); fi
           gcloud run jobs deploy "$JOB" "${FLAGS[@]}"
           gcloud run jobs execute "$JOB" --region "${{ vars.GCP_REGION }}" --wait
 
@@ -101,15 +115,15 @@ jobs:
           - name: api
             access: --allow-unauthenticated
             extra: --min-instances 0
-            secrets: DATABASE_URL=radius-database-url-ENV:latest
+            secrets: DATABASE_URL=radius-database-url-ENV:latest,JWT_SECRET=radius-jwt-secret-ENV:latest,BOOTSTRAP_TOKEN=radius-bootstrap-token-ENV:latest,SECRET_ENCRYPTION_KEY=radius-secret-key-ENV:latest,REDIS_URL=radius-redis-url-ENV:latest,OBSERVE_APP_KEY=radius-observe-app-key-ENV:latest,OBSERVE_APP_SECRET=radius-observe-app-secret-ENV:latest
           # The BullMQ consumer must keep its CPU between requests, so it
           # needs always-allocated CPU and at least one instance. It listens
           # on PORT only so Cloud Run sees it as healthy.
           - name: job-worker
             access: --no-allow-unauthenticated
             extra: --no-cpu-throttling --min-instances 1 --max-instances 1
-            # REDIS_URL points at Memorystore, so VPC_CONNECTOR must be set too.
-            secrets: DATABASE_URL=radius-database-url-ENV:latest,REDIS_URL=radius-redis-url-ENV:latest
+            # REDIS_URL points at Memorystore, so VPC_NETWORK and VPC_SUBNET must be set too.
+            secrets: DATABASE_URL=radius-database-url-ENV:latest,REDIS_URL=radius-redis-url-ENV:latest,SECRET_ENCRYPTION_KEY=radius-secret-key-ENV:latest
     steps:
       - uses: google-github-actions/auth@v2
         with:
@@ -119,19 +133,33 @@ jobs:
       - name: Deploy to Cloud Run
         env:
           SECRETS: ${{ matrix.secrets }}
+          WG_HUB_PUBLIC_KEY: ${{ vars.WG_HUB_PUBLIC_KEY }}
+          WG_HUB_ENDPOINT: ${{ vars.WG_HUB_ENDPOINT }}
+          WG_HUB_TUNNEL_IP: ${{ vars.WG_HUB_TUNNEL_IP }}
         run: |
           SERVICE="radius-${{ matrix.name }}-${DEPLOY_ENV}"
           IMAGE="${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.GAR_REPOSITORY }}/radius-${{ matrix.name }}:${{ github.sha }}"
           # Secrets come from Secret Manager, one set per environment.
-          ENVVARS="NODE_ENV=production,DEPLOY_ENV=${DEPLOY_ENV}"
+          # "^@^" makes @ the separator, so a value may contain commas (CORS_ORIGINS).
+          ENVVARS="^@^NODE_ENV=production@DEPLOY_ENV=${DEPLOY_ENV}"
+          if [ "${{ matrix.name }}" = "api" ]; then
+            ENVVARS+="@RECEIPTS_BUCKET=${{ vars.RECEIPTS_BUCKET }}@OCR_ENGINE=vision"
+            if [ -n "${{ vars.CORS_ORIGINS }}" ]; then ENVVARS+="@CORS_ORIGINS=${{ vars.CORS_ORIGINS }}"; fi
+            if [ -n "${{ vars.PORTAL_BASE_URL }}" ]; then ENVVARS+="@PORTAL_BASE_URL=${{ vars.PORTAL_BASE_URL }}"; fi
+            # The hub's details, for the router set-up script (infra/terraform `hub` output).
+            for v in WG_HUB_PUBLIC_KEY WG_HUB_ENDPOINT WG_HUB_TUNNEL_IP; do
+              val="${!v:-}"; if [ -n "$val" ]; then ENVVARS+="@$v=$val"; fi
+            done
+          fi
           # radacct retention (job-worker): dry-run unless the repository variable says otherwise.
           if [ "${{ matrix.name }}" = "job-worker" ]; then
-            if [ -n "${{ vars.RADACCT_RETENTION_MODE }}" ]; then ENVVARS+=",RADACCT_RETENTION_MODE=${{ vars.RADACCT_RETENTION_MODE }}"; fi
-            if [ -n "${{ vars.RADACCT_ARCHIVE_BUCKET }}" ]; then ENVVARS+=",RADACCT_ARCHIVE_BUCKET=${{ vars.RADACCT_ARCHIVE_BUCKET }}"; fi
+            if [ -n "${{ vars.RADACCT_RETENTION_MODE }}" ]; then ENVVARS+="@RADACCT_RETENTION_MODE=${{ vars.RADACCT_RETENTION_MODE }}"; fi
+            if [ -n "${{ vars.RADACCT_ARCHIVE_BUCKET }}" ]; then ENVVARS+="@RADACCT_ARCHIVE_BUCKET=${{ vars.RADACCT_ARCHIVE_BUCKET }}"; fi
           fi
           FLAGS=(--region "${{ vars.GCP_REGION }}" --image "$IMAGE" ${{ matrix.access }} ${{ matrix.extra }}
                  --set-env-vars "$ENVVARS"
                  --set-secrets "${SECRETS//ENV/${DEPLOY_ENV}}")
           if [ -n "${{ vars.CLOUD_SQL_INSTANCE }}" ]; then FLAGS+=(--set-cloudsql-instances "${{ vars.CLOUD_SQL_INSTANCE }}"); fi
-          if [ -n "${{ vars.VPC_CONNECTOR }}" ]; then FLAGS+=(--vpc-connector "${{ vars.VPC_CONNECTOR }}"); fi
+          if [ -n "${{ vars.VPC_NETWORK }}" ]; then FLAGS+=(--network "${{ vars.VPC_NETWORK }}" --subnet "${{ vars.VPC_SUBNET }}" --vpc-egress private-ranges-only); fi
+          if [ -n "${{ vars.GCP_RUN_SERVICE_ACCOUNT }}" ]; then FLAGS+=(--service-account "${{ vars.GCP_RUN_SERVICE_ACCOUNT }}"); fi
           gcloud run deploy "$SERVICE" "${FLAGS[@]}"

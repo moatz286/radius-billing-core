@@ -1,0 +1,54 @@
+#
+#  radius-billing-core: FreeRADIUS reads and writes the application's own PostgreSQL tables.
+#  Connection settings come from the environment, so one image serves every environment.
+#
+sql {
+	dialect = "postgresql"
+	driver = "rlm_sql_${dialect}"
+
+	postgresql {
+		send_application_name = yes
+	}
+
+	server = "$ENV{RADIUS_DB_HOST}"
+	port = 5432
+	login = "$ENV{RADIUS_DB_USER}"
+	password = "$ENV{RADIUS_DB_PASSWORD}"
+	radius_db = "$ENV{RADIUS_DB_NAME}"
+
+	acct_table1 = "radacct"
+	acct_table2 = "radacct"
+	postauth_table = "radpostauth"
+	authcheck_table = "radcheck"
+	groupcheck_table = "radgroupcheck"
+	authreply_table = "radreply"
+	groupreply_table = "radgroupreply"
+	usergroup_table = "radusergroup"
+
+	#  The attribute a user's plan group is read into (plan groups are rows in radusergroup).
+	group_attribute = "SQL-Group"
+
+	#  Plans are groups: a voucher's plan group carries its speed, caps and interim interval.
+	read_groups = yes
+	read_profiles = no
+
+	#  Devices are the application's `nas` table: adding one there needs no FreeRADIUS reload.
+	read_clients = yes
+	client_table = "nas"
+
+	#  Never delete accounting rows: they are the billing record.
+	delete_stale_sessions = no
+
+	pool {
+		start = 2
+		min = 2
+		max = 16
+		spare = 3
+		uses = 0
+		retry_delay = 5
+		lifetime = 0
+		idle_timeout = 60
+	}
+
+	$INCLUDE ${modconfdir}/${.:name}/main/${dialect}/queries.conf
+}

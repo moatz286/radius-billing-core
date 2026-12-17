@@ -1,126 +1,82 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# radius-billing-core
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+Prepaid internet vouchers for ISPs and hotspot operators: sell and print vouchers, take payment by Bankak
+transfer, authenticate users through FreeRADIUS, and meter their usage. Multi-tenant (one provider per
+tenant), with resellers who sell from a prepaid wallet.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
-
-## Description
-
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
-
-## Project setup
-
-```bash
-$ npm install
+```
+ customer / POS / admin ──► api (NestJS) ──► PostgreSQL ◄── FreeRADIUS ◄── MikroTik NAS (over WireGuard)
+                                  │               ▲
+                                  └──► job-worker (BullMQ on Redis): rollups, retention, lifecycle, reaper
 ```
 
-## Compile and run the project
+| Part | What it does |
+|---|---|
+| `apps/api` | HTTP API: sign-in, plans, vouchers, subscriber accounts (`docs/subscribers.md`), resellers and wallets, POS sales, payments and receipt review, the captive portal, devices, sessions, reports |
+| `apps/job-worker` | Scheduled jobs (all times Khartoum, UTC+2): voucher lifecycle (every minute), stale-session reaper (5 min), usage rollup (00:20), partition upkeep (02:10), radacct retention (03:30, dry-run by default) |
+| `apps/net-worker` | Talks to the routers: delivers queued disconnects and live limit changes (RADIUS Disconnect and CoA). Runs where it can reach the devices, see `docs/devices.md` |
+| `libs/radius` | The glue to FreeRADIUS and the routers: plan and voucher rows, code generation, lifecycle, the RADIUS packet codec, queued device commands |
+| `libs/payments` | Reading receipt and statement screenshots (Google Cloud Vision, or Tesseract), parsing, matching and settling; see `docs/ocr.md` |
+| `infra/freeradius` | The FreeRADIUS image config and its end-to-end test |
+| `infra/terraform` | The GCP project: network, Cloud SQL, Redis, secrets, buckets, deploy identity |
+
+## How a voucher lives
+
+1. An admin creates a **plan** (speed, time and data caps, validity). Its limits become FreeRADIUS group rows.
+2. **Vouchers** are generated (a batch, a POS sale, or an online purchase) and made loginable in the same transaction.
+3. At the first login FreeRADIUS accepts it; the **lifecycle job** marks it ACTIVE and starts its validity clock.
+4. Accounting flows into `radacct`; a trigger keeps `voucher_usage` current as sessions close, and FreeRADIUS counts caps from it.
+5. When time, data or validity runs out the voucher is refused (by FreeRADIUS at once, by the lifecycle job in the status), and anyone online on it is disconnected by the net-worker. Disabling a voucher, or an admin's disconnect, does the same; editing a plan's speed updates sessions already online.
+
+Money is an append-only ledger (`Transaction`); a reseller's wallet cannot pass its credit limit (a database constraint),
+and every sale is idempotent (`Idempotency-Key`).
+
+## Working on it
 
 ```bash
-# development
-$ npm run start
-
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
+npm ci
+npm run prisma:generate
+npm run typecheck && npm run lint
+npm test                      # unit tests; database tests are skipped without TEST_DATABASE_URL
+infra/freeradius/e2e.sh       # the whole chain against a real FreeRADIUS (needs Docker)
 ```
 
-## Run tests
+Database tests need PostgreSQL (and Redis for the queue tests):
 
 ```bash
-# unit tests
-$ npm run test
-
-# e2e tests
-$ npm run test:e2e
-
-# test coverage
-$ npm run test:cov
+TEST_DATABASE_URL=postgresql://postgres:pw@localhost:5432/radius_test \
+TEST_REDIS_URL=redis://localhost:6379 npm test
 ```
 
-## Deployment
+Tips: run Postgres with `-c fsync=off -c synchronous_commit=off` (and on tmpfs) for tests; it is several times faster.
+Run `npm run typecheck`, not only `tsc -p tsconfig.json`: the root config misses errors the app builds report.
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
+## Configuration (apps/api)
 
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+| Variable | |
+|---|---|
+| `DATABASE_URL`, `JWT_SECRET` (32+ bytes) | required |
+| `RECEIPTS_BUCKET`, `SECRET_ENCRYPTION_KEY` (32 bytes, base64) | required in production |
+| `BOOTSTRAP_TOKEN` | enables the one-time `POST /auth/bootstrap` that creates the first super admin |
+| `OCR_ENGINE` (`none`, `vision` or `tesseract`), `VISION_LANGUAGE_HINTS` (`ar,en`) | optional; deployed with `vision`. `tesseract` needs the image built with `WITH_OCR=true` |
+| `REDIS_URL` | optional; makes the customer app's login lockout count in Redis, shared by every API instance. Unset: each instance counts alone |
+| `CORS_ORIGINS`, `TOKEN_TTL` (`12h`), `PORT` | optional |
 
-```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
-```
+The environment is validated at startup and every problem is named at once.
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+## First run on a new environment
 
-## Observability
+1. Apply the Terraform in `infra/` (see `infra/terraform/README.md`) and set the GitHub variables it prints.
+2. Push to `development` (staging) or `main` (production). CI, migrations and deploy run.
+3. Create the first administrator, once, with the token from Secret Manager (`radius-bootstrap-token-<env>`):
+   `POST /auth/bootstrap` with header `X-Bootstrap-Token` and `{ "email", "password" }` (12+ characters).
+4. As that super admin: `POST /tenants` to onboard a provider, who then sets payment details (`PUT /payments/settings`),
+   registers devices (`POST /nas`), and creates plans.
+5. Set `RADACCT_RETENTION_MODE` only after you have watched a few dry runs; `drop` deletes data (after archiving and verifying it).
 
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
+## Not built yet
 
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
-
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
-
-This project is already instrumented. To connect it, run this and approve the code it prints at [observe.nestjs.com/link](https://observe.nestjs.com/link) - signing up for free if you have no account:
-
-```bash
-$ npx @nestjs/observe link
-```
-
-It writes the app key and secret into `.env` and makes every `nest start` script (`start`, `start:dev`, `start:debug`) load it. In production, set `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment instead.
-
-Or do it by hand: create an application and an API key at [observe.nestjs.com](https://observe.nestjs.com), and set the pair as `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment the app runs in.
-
-The free plan needs no payment details and covers 300,000 events a month. You can also browse the [live demo](https://www.observe-demo.nestjs.com/dashboard) first - the whole dashboard over a busy service's data, with nothing to install.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observe](https://observe.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+- Online payment providers and webhooks: needs a provider chosen.
+- RouterOS API management and WireGuard peer management in the net-worker (health probes are done).
+- The web portal, admin UI and POS app (`radius-portal-web`, `radius-pos-mobile`) are scaffolds.
+- Running FreeRADIUS and the net-worker in production: both need UDP and a WireGuard path to the devices, so not Cloud Run. See `docs/devices.md`.

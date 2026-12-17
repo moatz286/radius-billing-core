@@ -146,3 +146,15 @@ describe('helpers', () => {
     ]);
   });
 });
+
+describe('a misread zero amount', () => {
+  it('is flagged for the admin instead of becoming a zero line', () => {
+    const r = parseStatementOcr([
+      { top: 100, text: '+ 0 25-Nov-2026' },
+      { top: 140, text: 'Funds Transfer - MB #30000000001,Transfe' },
+    ]);
+    expect(r.lines).toEqual([]);
+    expect(r.issues.map((i) => i.code)).toEqual(['unreadable_amount']);
+    expect(r.issues[0].message).toContain('zero');
+  });
+});

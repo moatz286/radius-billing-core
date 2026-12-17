@@ -309,3 +309,53 @@ describe('PaymentService', () => {
     await expect(svc.tryAutoSettle('nope')).rejects.toMatchObject({ code: 'receipt_not_found' });
   });
 });
+
+describe('settleByProvider', () => {
+  const NOW = new Date('2026-11-25T17:00:00Z');
+  const setup = (ref: Partial<PaymentReference> = {}) => {
+    const store = new InMemoryPaymentStore();
+    store.data.references.set('ref-1', reference({ status: 'OPEN', ...ref }));
+    const effects: string[] = [];
+    const service = new PaymentService(store, async (_r, x) => void effects.push(x.id), () => NOW);
+    return { store, service, effects };
+  };
+  const paid = { provider: 'generic-hmac', providerRef: 'P-1', amountMinor: 5000000 };
+
+  it('settles an open reference: paid, delivered once, ledger tagged, audited with no receipt', async () => {
+    const { store, service, effects } = setup();
+    expect(await service.settleByProvider('ref-1', paid)).toEqual({ outcome: 'settled' });
+    expect(store.data.references.get('ref-1')!.status).toBe('PAID');
+    expect(effects).toEqual(['ref-1']);
+    expect(store.data.providerPayments).toEqual([{ transactionId: 'tx-1', provider: 'generic-hmac', providerRef: 'P-1' }]);
+    expect(store.data.audit[0]).toMatchObject({ method: 'provider', receiptId: null, providerRef: 'P-1', actor: 'generic-hmac' });
+  });
+  it('is a safe no-op the second time, so a retried callback delivers nothing twice', async () => {
+    const { service, effects } = setup();
+    await service.settleByProvider('ref-1', paid);
+    expect(await service.settleByProvider('ref-1', paid)).toEqual({ outcome: 'already_settled' });
+    expect(effects).toHaveLength(1);
+  });
+  it('closes a receipt that was waiting for review, so nobody approves it later', async () => {
+    const { store, service } = setup({ status: 'AWAITING_REVIEW' });
+    store.data.receipts.set('rcpt-1', receipt());
+    await service.settleByProvider('ref-1', paid);
+    expect(store.data.receipts.get('rcpt-1')).toMatchObject({ decision: 'REJECTED', rejectReason: 'Paid through generic-hmac' });
+  });
+  it('refuses a wrong amount, leaving everything as it was', async () => {
+    const { store, service, effects } = setup();
+    await expect(service.settleByProvider('ref-1', { ...paid, amountMinor: 4999999 })).rejects.toMatchObject({ code: 'amount_mismatch' });
+    expect(store.data.references.get('ref-1')!.status).toBe('OPEN');
+    expect(effects).toEqual([]);
+  });
+  it('refuses a cancelled, expired or past-expiry reference, and an unknown one', async () => {
+    for (const ref of [{ status: 'CANCELLED' as const }, { status: 'EXPIRED' as const }, { expiresAt: new Date('2026-11-25T16:59:00Z') }]) {
+      await expect(setup(ref).service.settleByProvider('ref-1', paid)).rejects.toMatchObject({ code: 'reference_not_payable' });
+    }
+    await expect(setup().service.settleByProvider('nope', paid)).rejects.toMatchObject({ code: 'reference_not_found' });
+  });
+  it('locks the reference first', async () => {
+    const { store, service } = setup();
+    await service.settleByProvider('ref-1', paid);
+    expect(store.locks).toEqual(['ref-1']);
+  });
+});

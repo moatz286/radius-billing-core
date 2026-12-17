@@ -1,10 +1,13 @@
 import { Module } from '@nestjs/common';
+import { CryptoModule } from '@app/crypto';
+import { DatabaseModule } from '@app/database';
+import { CommandDeliveryService } from './processors/coa/command-delivery.service.js';
+import { DeviceProbeService } from './processors/probe/device-probe.service.js';
 import { NetWorkerController } from './net-worker.controller.js';
-import { NetWorkerService } from './net-worker.service.js';
 
 @Module({
-  imports: [],
+  imports: [DatabaseModule, CryptoModule],
   controllers: [NetWorkerController],
-  providers: [NetWorkerService],
+  providers: [CommandDeliveryService, DeviceProbeService],
 })
 export class NetWorkerModule {}
