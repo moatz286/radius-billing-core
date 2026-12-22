@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import dgram from 'node:dgram';
 import {
   ATTR_TYPE as A,
@@ -14,6 +15,13 @@ import {
   u32,
   type Attr,
 } from '@app/radius';
+
+const CHAP_PASSWORD = 3;
+/** One id byte and the MD5 of id, password and challenge (the request's authenticator, when no CHAP-Challenge is sent). */
+const chapAnswer = (password: string, challenge: Buffer) => {
+  const id = Buffer.from([7]);
+  return Buffer.concat([id, createHash('md5').update(Buffer.concat([id, Buffer.from(password), challenge])).digest()]);
+};
 
 export interface RadiusReply {
   accepted: boolean;
@@ -85,12 +93,13 @@ export class RadiusClient {
     });
   }
 
-  login(o: { username: string; password: string; mac?: string }): Promise<RadiusReply> {
+  /** `chap`: the way a hotspot page that hashes the password logs in. */
+  login(o: { username: string; password: string; mac?: string; chap?: boolean }): Promise<RadiusReply> {
     const id = newId();
     const auth = newAuthenticator();
     const attrs: Attr[] = [
       [A.userName, Buffer.from(o.username)],
-      [A.userPassword, hidePassword(o.password, Buffer.from(this.secret), auth)],
+      o.chap ? [CHAP_PASSWORD, chapAnswer(o.password, auth)] : [A.userPassword, hidePassword(o.password, Buffer.from(this.secret), auth)],
       [A.nasIp, ipv4(this.nasIp)],
       [A.nasIdentifier, Buffer.from('test-nas')],
       [A.calledStation, Buffer.from('AA-BB-CC-00-00-01')],

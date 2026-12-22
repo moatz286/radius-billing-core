@@ -54,6 +54,26 @@ describe.skipIf(!TEST_DB_URL || !HOST)('FreeRADIUS end to end', () => {
       expect((await login('NOSUCHVOUCHER')).accepted).toBe(false);
     });
 
+    it.each([{ chap: false }, { chap: true }])('lets a card in by its code alone, as a login page with one box sends it (chap: $chap)', async ({ chap }) => {
+      const [code] = await newCodes(plan);
+      const attempt = async (password: string) => (await radius.login({ username: code!, password, chap })).accepted;
+      expect(await attempt('')).toBe(true);
+      expect(await attempt(code!)).toBe(true);
+      expect(await attempt('WRONGPASS')).toBe(false);
+      await t.call('POST', `/vouchers/${code}/disable`, { token: admin.token });
+      expect(await attempt('')).toBe(false);
+      expect((await radius.login({ username: 'NOSUCHVOUCHER', password: '', chap })).accepted).toBe(false);
+    });
+
+    it.each([{ chap: false }, { chap: true }])('still asks a subscriber for their password (chap: $chap)', async ({ chap }) => {
+      const username = `nopass${++seq}`;
+      const res = await t.call('POST', '/subscribers', { token: admin.token, headers: { 'idempotency-key': `fr-nopass-${seq}-${Date.now()}` }, body: { username, password: 'Passw0rdBlank1', fullName: 'F', planId: plan.id } });
+      expect(res.status).toBe(201);
+      expect((await radius.login({ username, password: 'Passw0rdBlank1', chap })).accepted).toBe(true);
+      expect((await radius.login({ username, password: '', chap })).accepted).toBe(false);
+      expect((await radius.login({ username, password: username, chap })).accepted).toBe(false);
+    });
+
     it('refuses a disabled voucher and accepts it again once enabled', async () => {
       const [code] = await newCodes(plan);
       expect((await login(code)).accepted).toBe(true);
