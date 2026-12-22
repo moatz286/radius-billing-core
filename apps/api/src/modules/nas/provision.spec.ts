@@ -58,6 +58,12 @@ describe('routerScript', () => {
     expect(run.filter((l) => l.includes('<'))).toEqual([]);
   });
 
+  it('adds http-pap to the hotspot logins only where it is missing, keeping the others', () => {
+    const line = commands(routerScript(device, settings).script).find((l) => l.includes('login-by'))!;
+    expect(line).toContain(':if ([:typeof [:find $have "http-pap"]] = "nil")');
+    expect(line).toContain('login-by=($all . "http-pap")');
+  });
+
   it('lets the hub through the firewall for Winbox, the API and disconnects', () => {
     const run = commands(routerScript(device, settings).script).join('\n');
     expect(run).toContain('src-address=10.200.0.1 protocol=tcp dst-port=8291,8729 action=accept');

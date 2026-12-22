@@ -96,6 +96,8 @@ export function routerScript(d: ProvisionDevice, s: ProvisionSettings, secrets: 
         ]),
     '/radius incoming set accept=yes port=3799',
     '/ip hotspot profile set [find] use-radius=yes radius-accounting=yes radius-interim-update=received',
+    '# Our login page sends the password as http-pap. It is added to the ways each profile already allows.',
+    ':foreach p in=[/ip hotspot profile find] do={:local have [:toarray [/ip hotspot profile get $p login-by]]; :if ([:typeof [:find $have "http-pap"]] = "nil") do={:local all ""; :foreach m in=$have do={:set all ($all . $m . ",")}; /ip hotspot profile set $p login-by=($all . "http-pap")}}',
     '# PPPoE subscribers: a local /ppp secret still wins; anyone else is checked by RADIUS.',
     '/ppp aaa set use-radius=yes accounting=yes interim-update=5m',
     '# RouterOS asks the first RADIUS server and tries the next only when it gets no answer, never after a rejection.',

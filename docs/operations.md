@@ -64,7 +64,7 @@ Notices: `POST|GET /hotspot-announcements`, `PATCH|DELETE /hotspot-announcements
 Public (no sign-in): `GET /portal/:slug/hotspot` → `{ name, title, welcome, logoUrl, primaryColor, supportPhone, terms, notices }`
 (the walled garden is not included), and `GET /portal/:slug/hotspot/login.html`, the router's `login.html`: download it onto
 the router (`/tool fetch url=… dst-path=hotspot/login.html`). It is a plain username/password form using the router's own
-`$(link-login-only)` fields, so the hotspot profile must allow `http-pap`. Everything a provider typed is HTML-escaped.
+`$(link-login-only)` fields, so the hotspot profile must allow `http-pap` (the router set-up script adds it). Everything a provider typed is HTML-escaped.
 
 ## Public store, widget, web POS
 
