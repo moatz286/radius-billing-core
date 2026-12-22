@@ -27,6 +27,7 @@ env:
   #           CORS_ORIGINS (comma-separated browser origins allowed to call the API),
   #           PORTAL_BASE_URL (where the customer portal is served; the QR code on printed cards opens its page),
   #           WG_HUB_PUBLIC_KEY, WG_HUB_ENDPOINT, WG_HUB_TUNNEL_IP (infra/terraform `hub` output; per environment)
+  #           WINBOX_PUBLIC_HOST (the hub's public address; optional, switches remote Winbox on)
   DEPLOY_ENV: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
 
 jobs:
@@ -136,6 +137,7 @@ jobs:
           WG_HUB_PUBLIC_KEY: ${{ vars.WG_HUB_PUBLIC_KEY }}
           WG_HUB_ENDPOINT: ${{ vars.WG_HUB_ENDPOINT }}
           WG_HUB_TUNNEL_IP: ${{ vars.WG_HUB_TUNNEL_IP }}
+          WINBOX_PUBLIC_HOST: ${{ vars.WINBOX_PUBLIC_HOST }}
         run: |
           SERVICE="radius-${{ matrix.name }}-${DEPLOY_ENV}"
           IMAGE="${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.GAR_REPOSITORY }}/radius-${{ matrix.name }}:${{ github.sha }}"
@@ -146,8 +148,8 @@ jobs:
             ENVVARS+="@RECEIPTS_BUCKET=${{ vars.RECEIPTS_BUCKET }}@OCR_ENGINE=vision"
             if [ -n "${{ vars.CORS_ORIGINS }}" ]; then ENVVARS+="@CORS_ORIGINS=${{ vars.CORS_ORIGINS }}"; fi
             if [ -n "${{ vars.PORTAL_BASE_URL }}" ]; then ENVVARS+="@PORTAL_BASE_URL=${{ vars.PORTAL_BASE_URL }}"; fi
-            # The hub's details, for the router set-up script (infra/terraform `hub` output).
-            for v in WG_HUB_PUBLIC_KEY WG_HUB_ENDPOINT WG_HUB_TUNNEL_IP; do
+            # The hub's details, for the router set-up script (infra/terraform `hub` output) and remote Winbox.
+            for v in WG_HUB_PUBLIC_KEY WG_HUB_ENDPOINT WG_HUB_TUNNEL_IP WINBOX_PUBLIC_HOST; do
               val="${!v:-}"; if [ -n "$val" ]; then ENVVARS+="@$v=$val"; fi
             done
           fi

@@ -130,6 +130,18 @@ tunnel interface, peers it with the hub, points RADIUS at FreeRADIUS, accepts di
 given) opens a **read-only** API that only the hub's address may use. `GET /nas/:id/provision` returns the same script
 later, with `<RADIUS shared secret>` in place of the secret (it is shown once).
 
+The script can be pasted again: it replaces only what it made before (interface `wg-billing`, comments `billing` and
+`billing hub`). The later copy keeps the router's key, RADIUS secret and API password, so it is also how to repair a router.
+RouterOS makes no route from a WireGuard peer's `allowed-address`; the script adds the route to the hub itself. A router set up
+before it did has a tunnel but no RADIUS and no probe: paste the script again.
+
+### A router that already uses another RADIUS server
+
+RouterOS asks the first enabled `/radius` entry for the service and tries the next **only when it gets no answer**. A rejection is
+final. So while another system's server is above ours and answers, our cards fail with "invalid username or password"; with ours
+first, the other system's cards fail. The script does not choose: it adds ours last and prints a warning. To move over, import the
+old cards (`POST /voucher-batches/import`), then disable the other entries: `/radius disable [find address!=<the billing address>]`.
+
 The script needs the hub's details from the API's environment. A missing one shows as a `<placeholder>`, and the response's
 `missingSettings` names it:
 

@@ -32,7 +32,24 @@ export function ros(value: string): string {
 
 const ph = (name: string) => `<${name}>`;
 
-export function routerScript(d: ProvisionDevice, s: ProvisionSettings, radiusSecret: string | null, privateKey?: string): { script: string; missing: string[] } {
+/** What the script may show only while it is being handed over: later scripts leave these out. */
+export interface ProvisionSecrets {
+  radiusSecret?: string;
+  /** The router's own WireGuard key, when the server made it. */
+  privateKey?: string;
+  apiPassword?: string;
+}
+
+/** The tunnel's local port on the router. Not RouterOS's default (13231): another tunnel on the router usually has that one. */
+const LISTEN_PORT = 51871;
+
+/**
+ * Safe to paste more than once, and on a router that already has other tunnels and RADIUS servers: it replaces only what an
+ * earlier copy of it made. What needs a secret this copy does not have is written as a comment, so pasting it never removes a
+ * working secret or password.
+ */
+export function routerScript(d: ProvisionDevice, s: ProvisionSettings, secrets: ProvisionSecrets = {}): { script: string; missing: string[] } {
+  const { radiusSecret, privateKey, apiPassword } = secrets;
   const missing: string[] = [];
   const need = (v: string | undefined, name: string, setting: string) => {
     if (v) return v;
@@ -44,33 +61,65 @@ export function routerScript(d: ProvisionDevice, s: ProvisionSettings, radiusSec
   const hubIp = need(s.hubTunnelIp, 'hub tunnel ip', 'WG_HUB_TUNNEL_IP');
   const radiusIp = s.radiusTunnelIp ?? hubIp;
   const [host, port = '13231'] = endpoint.includes(':') && !endpoint.startsWith('<') ? endpoint.split(/:(?=[^:]*$)/) : [endpoint];
+  const tunnelHosts = [...new Set([hubIp, radiusIp])];
+  const radiusAdd = `/radius add service=hotspot,ppp address=${radiusIp} secret=${radiusSecret ? ros(radiusSecret) : ph('RADIUS shared secret')} src-address=${d.tunnelIp} timeout=3s comment="billing"`;
+
+  // Ahead of the router's own rules, which usually end by dropping everything that is not from the LAN.
+  const accept = (match: string) => {
+    const add = `/ip firewall filter add chain=input in-interface=wg-billing src-address=${hubIp} ${match} action=accept comment="billing hub"`;
+    return `:if ([:len [/ip firewall filter find chain=input dynamic=no]] > 0) do={${add} place-before=[:pick [/ip firewall filter find chain=input dynamic=no] 0]} else={${add}}`;
+  };
 
   const lines = [
-    `# ${d.shortname.replace(/[\r\n]/g, ' ')}: tunnel to the billing hub, RADIUS, and read-only management.`,
-    '# RouterOS 7. Paste into the router\'s terminal.',
+    `# ${d.shortname.replace(/[\r\n]/g, ' ')}: tunnel to the billing hub, RADIUS, and management.`,
+    '# RouterOS 7. Paste into the router\'s terminal. Pasting it again is safe.',
     '',
     privateKey ? '# 1. The tunnel. This script holds the router\'s private key: it is shown once, so keep it to yourself.' : '# 1. The tunnel. After this, "/interface wireguard print" must show the public key below:',
     ...(privateKey ? [] : [`#    ${d.wgPublicKey}`]),
-    `/interface wireguard add name=wg-billing listen-port=13231${privateKey ? ` private-key=${ros(privateKey)}` : ''}`,
+    ':if ([:len [/interface wireguard find name=wg-billing]] = 0) do={/interface wireguard add name=wg-billing}',
+    `/interface wireguard set [find name=wg-billing] listen-port=${LISTEN_PORT}${privateKey ? ` private-key=${ros(privateKey)}` : ''}`,
+    '/ip address remove [find interface=wg-billing]',
     `/ip address add address=${d.tunnelIp}/32 interface=wg-billing`,
-    `/interface wireguard peers add interface=wg-billing public-key=${ros(hubKey)} endpoint-address=${host} endpoint-port=${port} allowed-address=${hubIp}/32 persistent-keepalive=25s comment="billing hub"`,
+    '/interface wireguard peers remove [find interface=wg-billing]',
+    `/interface wireguard peers add interface=wg-billing public-key=${ros(hubKey)} endpoint-address=${host} endpoint-port=${port} allowed-address=${tunnelHosts.map((h) => `${h}/32`).join(',')} persistent-keepalive=25s comment="billing hub"`,
+    '# RouterOS makes no route from allowed-address. Without this one, nothing the router sends to the hub enters the tunnel.',
+    '/ip route remove [find comment="billing hub"]',
+    ...tunnelHosts.map((h) => `/ip route add dst-address=${h}/32 gateway=wg-billing comment="billing hub"`),
     '',
     '# 2. RADIUS: authentication, accounting, and accepting disconnects and speed changes.',
-    `/radius add service=hotspot,ppp address=${radiusIp} secret=${radiusSecret ? ros(radiusSecret) : ph('RADIUS shared secret')} src-address=${d.tunnelIp} timeout=3s comment="billing"`,
+    ...(radiusSecret
+      ? ['/radius remove [find comment="billing"]', radiusAdd]
+      : [
+          `/radius set [find comment="billing"] address=${radiusIp} src-address=${d.tunnelIp}`,
+          '# If "/radius print" shows no entry named billing, make a new secret on the devices page and paste the script it gives:',
+          `# ${radiusAdd}`,
+        ]),
     '/radius incoming set accept=yes port=3799',
     '/ip hotspot profile set [find] use-radius=yes radius-accounting=yes radius-interim-update=received',
+    '# Our login page sends the password as http-pap. It is added to the ways each profile already allows.',
+    ':foreach p in=[/ip hotspot profile find] do={:local have [:toarray [/ip hotspot profile get $p login-by]]; :if ([:typeof [:find $have "http-pap"]] = "nil") do={:local all ""; :foreach m in=$have do={:set all ($all . $m . ",")}; /ip hotspot profile set $p login-by=($all . "http-pap")}}',
     '# PPPoE subscribers: a local /ppp secret still wins; anyone else is checked by RADIUS.',
     '/ppp aaa set use-radius=yes accounting=yes interim-update=5m',
+    '# RouterOS asks the first RADIUS server and tries the next only when it gets no answer, never after a rejection.',
+    `:if ([:len [/radius find where disabled=no address!=${radiusIp}]] > 0) do={:put "WARNING: this router has other RADIUS servers. While one above billing answers, billing cards are rejected. See /radius print"}`,
+    '',
+    '# 3. The hub may reach the router: disconnects, the API, Winbox (only while remote access is switched on), and ping.',
+    '/ip firewall filter remove [find comment="billing hub"]',
+    accept('protocol=icmp'),
+    accept(`protocol=tcp dst-port=8291,${d.apiPort}`),
+    accept('protocol=udp dst-port=3799'),
   ];
   if (d.apiUser) {
+    const user = ros(d.apiUser);
+    const login = `group=billing-read password=${apiPassword ? ros(apiPassword) : ph('the API password you stored')} address=${hubIp}/32`;
+    const saveUser = `:if ([:len [/user find name=${user}]] = 0) do={/user add name=${user} ${login}} else={/user set [find name=${user}] ${login}}`;
     lines.push(
       '',
-      '# 3. Read-only management for the billing hub: it may look at the router, nothing else.',
-      '/certificate add name=billing-api common-name=billing-api days-valid=3650',
-      '/certificate sign billing-api',
+      '# 4. A read-only login for the billing hub: it may look at the router, nothing else.',
+      ':if ([:len [/certificate find name=billing-api]] = 0) do={/certificate add name=billing-api common-name=billing-api days-valid=3650; /certificate sign billing-api}',
       `/ip service set api-ssl disabled=no port=${d.apiPort} certificate=billing-api address=${hubIp}/32`,
-      '/user group add name=billing-read policy=read,api',
-      `/user add name=${ros(d.apiUser)} group=billing-read password=${ph('the API password you stored')} address=${hubIp}/32`,
+      ':if ([:len [/user group find name=billing-read]] = 0) do={/user group add name=billing-read policy=read,api}',
+      ...(apiPassword ? [saveUser] : ['# If the router has no such login yet, put the password in this line and paste it without the #:', `# ${saveUser}`]),
     );
   }
   return { script: lines.join('\n') + '\n', missing };
