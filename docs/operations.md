@@ -64,7 +64,7 @@ Notices: `POST|GET /hotspot-announcements`, `PATCH|DELETE /hotspot-announcements
 Public (no sign-in): `GET /portal/:slug/hotspot` → `{ name, title, welcome, logoUrl, primaryColor, supportPhone, terms, notices }`
 (the walled garden is not included), and `GET /portal/:slug/hotspot/login.html`, the router's `login.html`: download it onto
 the router (`/tool fetch url=… dst-path=hotspot/login.html`). It is a plain username/password form using the router's own
-`$(link-login-only)` fields, so the hotspot profile must allow `http-pap`. Everything a provider typed is HTML-escaped.
+`$(link-login-only)` fields, so the hotspot profile must allow `http-pap` (the router set-up script adds it). Everything a provider typed is HTML-escaped.
 
 ## Public store, widget, web POS
 
@@ -108,13 +108,12 @@ router's Winbox (8291) through its tunnel while the time has not passed, so **op
 copies each tunnel's last handshake and byte counts into the `nas` table, which is what `/monitoring/vpn` reads.
 
 To switch it on for a deployment:
-1. API settings: `WINBOX_PUBLIC_HOST` (the hub's public name or address), `WINBOX_PORT_MIN`/`WINBOX_PORT_MAX` (default 20000-29999).
+1. API settings: `WINBOX_PUBLIC_HOST` (the hub's public name or address; a GitHub environment variable of the same name, applied by the deploy), `WINBOX_PORT_MIN`/`WINBOX_PORT_MAX` (default 20000-29999).
    Without `WINBOX_PUBLIC_HOST` the call answers 409 `REMOTE_ACCESS_NOT_CONFIGURED`.
 2. Terraform: `hub_winbox_ports` (default `20000-29999`, keep it equal to the range above) opens those ports on the hub. Nothing
    listens on a port until a router's remote access is on.
-3. Each router must accept Winbox from the hub's tunnel address, for example
-   `/ip firewall filter add chain=input protocol=tcp dst-port=8291 src-address=<hub tunnel ip> action=accept place-before=0`
-   and `/ip service set winbox disabled=no`.
+3. Each router must accept Winbox from the hub's tunnel address. The set-up script does this; paste it again on a router set up
+   before that. Its Winbox service must be on (`/ip service set winbox disabled=no`) and not limited to other addresses.
 Anyone who reaches the port still needs the router's own login: keep strong router passwords.
 
 ## Search

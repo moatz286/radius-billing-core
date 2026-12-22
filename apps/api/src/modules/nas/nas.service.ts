@@ -100,7 +100,7 @@ export class NasService {
           },
         });
         await this.audit.record({ tenantId, actor: user.id, action: 'nas.create', entity: 'NasDevice', entityId: String(nas.id), meta: { tunnelIp: nas.tunnelIp, shortname: nas.shortname } }, tx);
-        const { script, missing } = routerScript(nas, provisionSettings(), secret, keys?.privateKey);
+        const { script, missing } = routerScript(nas, provisionSettings(), { radiusSecret: secret, privateKey: keys?.privateKey, apiPassword: input.apiPassword });
         return { ...presentNas(nas, (await this.activity([nas])).get(nas.id)!, await this.groupName(nas)), radiusSecret: secret, routerosScript: script, missingSettings: missing, note: 'FreeRADIUS reads devices when it starts or reloads; the secret is shown only now.' };
       });
     } catch (e) {
@@ -190,7 +190,7 @@ export class NasService {
   /** The set-up script for a device. The RADIUS secret is not in it (it is shown once, when made or rotated). */
   async provision(user: AuthUser, id: number) {
     const nas = await this.find(user, id);
-    const { script, missing } = routerScript(nas, provisionSettings(), null);
+    const { script, missing } = routerScript(nas, provisionSettings());
     return { routerosScript: script, missingSettings: missing };
   }
 
@@ -262,7 +262,7 @@ export class NasService {
       await tx.nasDevice.update({ where: { id }, data: { secret } });
       await this.audit.record({ tenantId: existing.tenantId, actor: user.id, action: 'nas.rotate-secret', entity: 'NasDevice', entityId: String(id) }, tx);
     });
-    const { script, missing } = routerScript(existing, provisionSettings(), secret);
+    const { script, missing } = routerScript(existing, provisionSettings(), { radiusSecret: secret });
     return { id, radiusSecret: secret, routerosScript: script, missingSettings: missing };
   }
 
