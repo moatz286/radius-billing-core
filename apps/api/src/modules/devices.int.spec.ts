@@ -40,6 +40,16 @@ describe.skipIf(!TEST_DB_URL)('device health and provisioning', () => {
     );
 
   describe('health', () => {
+    it('with only a name, makes the key and address and puts the private key in the script once', async () => {
+      const r = await t.call('POST', '/nas', { token: adminA.token, body: { shortname: 'Easy' } });
+      expect(r.status).toBe(201);
+      expect(r.body.tunnelIp).toMatch(/^10\.200\.\d+\.\d+$/);
+      expect(r.body.wgPublicKey).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+      expect(r.body.routerosScript).toMatch(/\/interface wireguard add name=wg-billing listen-port=13231 private-key="[A-Za-z0-9+/]{43}="/);
+      const again = await t.call('GET', `/nas/${r.body.id}/provision`, { token: adminA.token });
+      expect(JSON.stringify(again.body)).not.toContain('private-key');
+    });
+
     it('is unknown for a router nothing has been heard from', async () => {
       const d = await make();
       expect((await health(d.id)).health).toEqual({ status: 'unknown', reason: 'no_data' });
