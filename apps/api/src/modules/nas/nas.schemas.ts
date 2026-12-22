@@ -8,9 +8,10 @@ const lng = z.number().min(-180).max(180);
 export const createNasSchema = z.object({
   tenantId: z.uuid().optional(),
   shortname: z.string().trim().min(1).max(60),
-  /** The device's address inside the tunnel. This is what it sends RADIUS from, and what is used to reach it. */
-  tunnelIp: z.ipv4(),
-  wgPublicKey: wgKey,
+  /** The device's address inside the tunnel. This is what it sends RADIUS from, and what is used to reach it. Left out, the next free one is used. */
+  tunnelIp: z.ipv4().optional(),
+  /** Left out, the server makes the router's key pair and puts the private key in the script (shown once, never stored). */
+  wgPublicKey: wgKey.optional(),
   description: z.string().trim().max(200).optional(),
   /** RouterOS API login, when the platform manages this device. The password is stored encrypted. */
   apiUser: z.string().trim().min(1).max(60).optional(),

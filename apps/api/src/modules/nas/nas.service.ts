@@ -9,7 +9,7 @@ import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { loadEnv } from '../../config/env.js';
 import { deviceHealth, type DeviceStatus, type Health } from './device-health.js';
-import { hubPeers, routerScript, type ProvisionSettings } from './provision.js';
+import { hubPeers, newWireguardKeys, nextTunnelIp, routerScript, type ProvisionSettings } from './provision.js';
 import type { CreateNas, ListNas, SummaryNas, UpdateNas } from './nas.schemas.js';
 import { TenantLimitsService } from '../tenant-limits/tenant-limits.js';
 
@@ -75,16 +75,20 @@ export class NasService {
     const apiPassEnc = input.apiPassword ? this.encrypt(input.apiPassword) : null;
     if (input.groupId) await this.groupOf(tenantId, input.groupId);
     const secret = newRadiusSecret();
+    const keys = input.wgPublicKey ? null : newWireguardKeys();
+    const wgPublicKey = input.wgPublicKey ?? keys!.publicKey;
+    const tunnelIp = input.tunnelIp ?? nextTunnelIp((await this.db.nasDevice.findMany({ select: { tunnelIp: true } })).map((d) => d.tunnelIp));
+    if (!tunnelIp) throw new ConflictException('No free tunnel address is left');
     try {
       return await this.db.$transaction(async (tx) => {
         const nas = await tx.nasDevice.create({
           data: {
             tenantId,
-            nasname: input.tunnelIp, // FreeRADIUS matches the packet's source address against this
-            tunnelIp: input.tunnelIp,
+            nasname: tunnelIp, // FreeRADIUS matches the packet's source address against this
+            tunnelIp,
             shortname: input.shortname,
             secret,
-            wgPublicKey: input.wgPublicKey,
+            wgPublicKey,
             description: input.description ?? null,
             apiUser: input.apiUser ?? null,
             apiPassEnc,
@@ -96,12 +100,12 @@ export class NasService {
           },
         });
         await this.audit.record({ tenantId, actor: user.id, action: 'nas.create', entity: 'NasDevice', entityId: String(nas.id), meta: { tunnelIp: nas.tunnelIp, shortname: nas.shortname } }, tx);
-        const { script, missing } = routerScript(nas, provisionSettings(), secret);
+        const { script, missing } = routerScript(nas, provisionSettings(), secret, keys?.privateKey);
         return { ...presentNas(nas, (await this.activity([nas])).get(nas.id)!, await this.groupName(nas)), radiusSecret: secret, routerosScript: script, missingSettings: missing, note: 'FreeRADIUS reads devices when it starts or reloads; the secret is shown only now.' };
       });
     } catch (e) {
       if (isUniqueViolation(e, 'wgPublicKey')) throw new ConflictException('This WireGuard key is already registered');
-      if (isUniqueViolation(e)) throw new ConflictException(`A device with address ${input.tunnelIp} already exists`);
+      if (isUniqueViolation(e)) throw new ConflictException(`A device with address ${tunnelIp} already exists`);
       throw e;
     }
   }
