@@ -32,6 +32,17 @@ server default {
 		#  sql loads the voucher's password, its plan group and any Auth-Type := Reject or
 		#  Expiration the application wrote. Everything after it only reads those.
 		sql
+
+		#  A card's password is its own code, and login pages with one box send the code with no password.
+		#  Knowing the code is all a card ever asks for, so a missing password counts as the code. A
+		#  subscriber's password is not their username, so for them an empty one is still refused.
+		if (!&User-Password || (&User-Password == "")) {
+			if (!&CHAP-Password && !&MS-CHAP-Response && !&MS-CHAP2-Response && &control:Cleartext-Password && (&control:Cleartext-Password == "%{User-Name}")) {
+				update request {
+					&User-Password := "%{User-Name}"
+				}
+			}
+		}
 		expiration
 		logintime
 		voucher_time
@@ -44,7 +55,16 @@ server default {
 			pap
 		}
 		Auth-Type CHAP {
-			chap
+			chap {
+				reject = 1
+			}
+			#  The same for a page that hashes: the answer to an empty password, for a card only.
+			if (reject && (&control:Cleartext-Password == "%{User-Name}")) {
+				update control {
+					&Cleartext-Password := ""
+				}
+				chap
+			}
 		}
 		Auth-Type MS-CHAP {
 			mschap
