@@ -46,7 +46,7 @@ describe('provisioning text', () => {
     expect(ros('line\nbreak')).toBe('"line break"');
   });
   it('builds a script from the device and the hub settings, with nothing missing', () => {
-    const { script, missing } = routerScript(device, settings, 'sh@red-secret');
+    const { script, missing } = routerScript(device, settings, { radiusSecret: 'sh@red-secret' });
     expect(missing).toEqual([]);
     expect(script).toContain('/ip address add address=10.200.1.2/32 interface=wg-billing');
     expect(script).toContain(`public-key="${'B'.repeat(43)}=" endpoint-address=hub.example.com endpoint-port=51820 allowed-address=10.200.0.1/32`);
@@ -58,13 +58,13 @@ describe('provisioning text', () => {
     expect(script).not.toMatch(/\n[^#\n]*Branch "1"/); // the name never reaches a command
   });
   it('shows placeholders, and names the missing settings, rather than inventing values', () => {
-    const { script, missing } = routerScript(device, {}, null);
+    const { script, missing } = routerScript(device, {});
     expect(missing).toEqual(['WG_HUB_PUBLIC_KEY', 'WG_HUB_ENDPOINT', 'WG_HUB_TUNNEL_IP']);
     expect(script).toContain('<RADIUS shared secret>');
     expect(script).toContain('<hub public key>');
   });
   it('leaves out the management section for a device with no API login', () => {
-    expect(routerScript({ ...device, apiUser: null }, settings, null).script).not.toContain('api-ssl');
+    expect(routerScript({ ...device, apiUser: null }, settings).script).not.toContain('api-ssl');
   });
   it('lists the hub peers, one per router, pinned to its own address', () => {
     const text = hubPeers([{ shortname: 'a', tunnelIp: '10.200.1.2', wgPublicKey: 'K1' }, { shortname: 'b', tunnelIp: '10.200.1.3', wgPublicKey: 'K2' }]);

@@ -26,8 +26,41 @@ describe('nextTunnelIp', () => {
 
 describe('routerScript with a generated key', () => {
   it('puts the private key on the interface and no key to look up', () => {
-    const { script } = routerScript(device, settings, 'sekret', 'PRIV');
-    expect(script).toContain('/interface wireguard add name=wg-billing listen-port=13231 private-key="PRIV"');
+    const { script } = routerScript(device, settings, { radiusSecret: 'sekret', privateKey: 'PRIV' });
+    expect(script).toContain('/interface wireguard set [find name=wg-billing] listen-port=51871 private-key="PRIV"');
     expect(script).not.toContain('wireguard print');
+  });
+});
+
+/** The lines RouterOS would run. */
+const commands = (script: string) => script.split('\n').filter((l) => l && !l.startsWith('#'));
+
+describe('routerScript', () => {
+  it('routes the hub through the tunnel, and a separate RADIUS address too', () => {
+    const route = (ip: string) => `/ip route add dst-address=${ip}/32 gateway=wg-billing comment="billing hub"`;
+    expect(commands(routerScript(device, settings).script)).toContain(route('10.200.0.1'));
+    const { script } = routerScript(device, { ...settings, radiusTunnelIp: '10.200.0.2' });
+    expect(commands(script)).toEqual(expect.arrayContaining([route('10.200.0.1'), route('10.200.0.2')]));
+    expect(script).toContain('allowed-address=10.200.0.1/32,10.200.0.2/32');
+  });
+
+  it('without the secrets, runs nothing that holds a placeholder or removes a working secret', () => {
+    const run = commands(routerScript({ ...device, apiUser: 'billing' }, settings).script);
+    expect(run.filter((l) => l.includes('<'))).toEqual([]);
+    expect(run.filter((l) => /\/radius (add|remove)|private-key|password=/.test(l))).toEqual([]);
+    expect(run).toContain('/radius set [find comment="billing"] address=10.200.0.1 src-address=10.200.1.2');
+  });
+
+  it('with the secrets, replaces its own RADIUS entry and sets the API password', () => {
+    const run = commands(routerScript({ ...device, apiUser: 'billing' }, settings, { radiusSecret: 'sekret', apiPassword: 'pa$s' }).script);
+    expect(run.indexOf('/radius remove [find comment="billing"]')).toBeLessThan(run.findIndex((l) => l.startsWith('/radius add')));
+    expect(run.some((l) => l.includes('/user add name="billing" group=billing-read password="pa\\$s"'))).toBe(true);
+    expect(run.filter((l) => l.includes('<'))).toEqual([]);
+  });
+
+  it('lets the hub through the firewall for Winbox, the API and disconnects', () => {
+    const run = commands(routerScript(device, settings).script).join('\n');
+    expect(run).toContain('src-address=10.200.0.1 protocol=tcp dst-port=8291,8729 action=accept');
+    expect(run).toContain('src-address=10.200.0.1 protocol=udp dst-port=3799 action=accept');
   });
 });
