@@ -1,6 +1,10 @@
 import { z } from 'zod';
+import { isRouterAdmin } from './provision.js';
 
 const wgKey = z.string().trim().regex(/^[A-Za-z0-9+/]{43}=$/, 'A WireGuard public key is 44 base64 characters');
+
+/** The set-up script makes this user read-only and reachable from the hub alone, so it must never be the owner's own login. */
+const apiUser = z.string().trim().min(1).max(60).refine((v) => !isRouterAdmin(v), "Use a separate user for the platform, not the router's admin");
 
 const lat = z.number().min(-90).max(90);
 const lng = z.number().min(-180).max(180);
@@ -13,8 +17,8 @@ export const createNasSchema = z.object({
   /** Left out, the server makes the router's key pair and puts the private key in the script (shown once, never stored). */
   wgPublicKey: wgKey.optional(),
   description: z.string().trim().max(200).optional(),
-  /** RouterOS API login, when the platform manages this device. The password is stored encrypted. */
-  apiUser: z.string().trim().min(1).max(60).optional(),
+  /** RouterOS API login. Left out, the server makes a read-only one and puts it in the script. The password is stored encrypted. */
+  apiUser: apiUser.optional(),
   apiPassword: z.string().min(1).max(200).optional(),
   apiPort: z.number().int().min(1).max(65535).default(8729),
   /** One of the provider's device groups. */
@@ -32,7 +36,7 @@ export const updateNasSchema = z
   .object({
     shortname: z.string().trim().min(1).max(60),
     description: z.string().trim().max(200).nullable(),
-    apiUser: z.string().trim().min(1).max(60).nullable(),
+    apiUser: apiUser.nullable(),
     apiPassword: z.string().min(1).max(200).nullable(),
     apiPort: z.number().int().min(1).max(65535),
     wgPublicKey: wgKey,

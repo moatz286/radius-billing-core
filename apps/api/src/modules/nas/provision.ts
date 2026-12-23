@@ -40,6 +40,15 @@ export interface ProvisionSecrets {
   apiPassword?: string;
 }
 
+/** The read-only login the server makes on a router when the operator gives none. */
+export const DEFAULT_API_USER = 'kartnet-api';
+
+/**
+ * RouterOS's own administrator. The hub's login is read-only and limited to the hub's address, so putting those limits on this
+ * account would lock the owner out of the router.
+ */
+export const isRouterAdmin = (user: string) => /^admin$/i.test(user.trim());
+
 /** The tunnel's local port on the router. Not RouterOS's default (13231): another tunnel on the router usually has that one. */
 const LISTEN_PORT = 51871;
 
@@ -109,10 +118,12 @@ export function routerScript(d: ProvisionDevice, s: ProvisionSettings, secrets: 
     accept(`protocol=tcp dst-port=8291,${d.apiPort}`),
     accept('protocol=udp dst-port=3799'),
   ];
-  if (d.apiUser) {
+  if (d.apiUser && isRouterAdmin(d.apiUser)) {
+    lines.push('', `# 4. No API login is set up: "${d.apiUser.replace(/[\r\n]/g, ' ')}" is the router's own administrator. Give the device another user name on the devices page.`);
+  } else if (d.apiUser) {
     const user = ros(d.apiUser);
     const login = `group=billing-read password=${apiPassword ? ros(apiPassword) : ph('the API password you stored')} address=${hubIp}/32`;
-    const saveUser = `:if ([:len [/user find name=${user}]] = 0) do={/user add name=${user} ${login}} else={/user set [find name=${user}] ${login}}`;
+    const saveUser = `:if ([:len [/user find name=${user}]] = 0) do={/user add name=${user} ${login}} else={:if ([:len [/user find name=${user} group=billing-read]] > 0) do={/user set [find name=${user} group=billing-read] ${login}} else={:put "WARNING: the router already has a user with this name that this script did not make. It was not changed: choose another API user name"}}`;
     lines.push(
       '',
       '# 4. A read-only login for the billing hub: it may look at the router, nothing else.',

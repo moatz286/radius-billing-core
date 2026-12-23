@@ -58,6 +58,15 @@ describe('routerScript', () => {
     expect(run.filter((l) => l.includes('<'))).toEqual([]);
   });
 
+  it('never changes a router user it did not make', () => {
+    const d = { shortname: 'r', tunnelIp: '10.200.1.2', wgPublicKey: 'k', apiPort: null };
+    const user = (apiUser: string) => commands(routerScript({ ...d, apiUser }, { hubPublicKey: 'h', hubEndpoint: 'hub:51820', hubTunnelIp: '10.200.0.1', radiusServerIp: '10.200.0.1' }, { radiusSecret: 's', privateKey: 'p', apiPassword: 'pw' }).script).filter((l) => l.includes('/user '));
+    // Every change of an existing user is limited to the script's own read-only group.
+    const sets = user('kartnet-api').join('\n').match(/\/user set \[find [^\]]*\]/g);
+    expect(sets).toEqual(['/user set [find name="kartnet-api" group=billing-read]']);
+    // A device saved with the router's own administrator, before that was refused.
+    for (const name of ['admin', 'Admin']) expect(user(name)).toEqual([]);
+  });
   it('adds http-pap to the hotspot logins only where it is missing, keeping the others', () => {
     const line = commands(routerScript(device, settings).script).find((l) => l.includes('login-by'))!;
     expect(line).toContain(':if ([:typeof [:find $have "http-pap"]] = "nil")');

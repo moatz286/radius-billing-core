@@ -24,6 +24,13 @@ describe('deviceHealth', () => {
     expect(deviceHealth(input({ lastAccountingAt: ago(60) }))).toEqual({ status: 'unknown', reason: 'stale' });
     expect(deviceHealth(input())).toEqual({ status: 'unknown', reason: 'no_data' });
   });
+  it('names the cause: no tunnel, or a login the router refuses', () => {
+    expect(deviceHealth(input({ tunnel: 'down' }, { at: ago(1), ok: false }))).toEqual({ status: 'offline', reason: 'tunnel_down' });
+    expect(deviceHealth(input({ tunnel: 'never' }))).toEqual({ status: 'offline', reason: 'tunnel_never' });
+    expect(deviceHealth(input({ tunnel: 'connected' }, { at: ago(1), ok: false, error: 'The router refused the login' }))).toEqual({ status: 'degraded', reason: 'login_refused' });
+    expect(deviceHealth(input({ tunnel: 'connected' }, { at: ago(1), ok: false, error: 'No connection' })).reason).toBe('probe_failed');
+    expect(deviceHealth(input({ tunnel: 'down', lastAccountingAt: ago(1) })).status).toBe('online');
+  });
   it('is degraded when online but overloaded or ignoring disconnects', () => {
     expect(deviceHealth(input({}, { at: ago(1), ok: true, cpuLoad: 95 }))).toEqual({ status: 'degraded', reason: 'high_cpu' });
     expect(deviceHealth(input({ failedCommands: 2 }, { at: ago(1), ok: true, cpuLoad: 5 }))).toEqual({ status: 'degraded', reason: 'commands_failing' });

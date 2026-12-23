@@ -43,6 +43,26 @@ describe.skipIf(!TEST_DB_URL)('login attempts log', () => {
     expect(mine[1].account).toMatchObject({ kind: 'VOUCHER', status: 'UNUSED' });
     expect(JSON.stringify(res.body)).not.toMatch(/"pass"/);
   });
+  it('says why a login was rejected', async () => {
+    const reasonOf = async (data: Record<string, unknown>, mac?: string) => {
+      const code = await voucher();
+      if (Object.keys(data).length) await t.db.voucher.update({ where: { username: code }, data });
+      await attempt(code, 'Access-Reject', 1, mac);
+      return (await get(root.token, `?username=${code}`)).body.items[0].reason;
+    };
+    expect(await reasonOf({ status: 'DISABLED' })).toBe('disabled');
+    expect(await reasonOf({ status: 'EXPIRED' })).toBe('expired');
+    expect(await reasonOf({ status: 'DEPLETED' })).toBe('depleted');
+    expect(await reasonOf({ status: 'REFUNDED' })).toBe('refunded');
+    expect(await reasonOf({ deletedAt: new Date() })).toBe('deleted');
+    expect(await reasonOf({ boundMac: 'AA-BB-CC-00-00-02' })).toBe('other_device');
+    expect(await reasonOf({ boundMac: 'aa-bb-cc-00-00-01' })).toBe('check_password'); // the same device, written another way
+    await attempt('OLDSYSTEM1', 'Access-Reject');
+    expect((await get(root.token, '?username=OLDSYSTEM1')).body.items[0]).toMatchObject({ reason: 'unknown_account', account: null });
+    const ok = await voucher();
+    await attempt(ok, 'Access-Accept');
+    expect((await get(adminA.token, `?username=${ok}`)).body.items[0].reason).toBeNull();
+  });
   it('filters by username (any case), result and day, and pages', async () => {
     const sub = await subscriber();
     for (let i = 0; i < 5; i++) await attempt(sub.username, i % 2 ? 'Access-Accept' : 'Access-Reject', i + 1);
