@@ -8,8 +8,9 @@ import { tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { loadEnv } from '../../config/env.js';
+import { tunnelStatus } from './nas-monitoring.js';
 import { deviceHealth, type DeviceStatus, type Health } from './device-health.js';
-import { hubPeers, newWireguardKeys, nextTunnelIp, routerScript, type ProvisionSettings } from './provision.js';
+import { DEFAULT_API_USER, hubPeers, isRouterAdmin, newWireguardKeys, nextTunnelIp, routerScript, type ProvisionSettings } from './provision.js';
 import type { CreateNas, ListNas, SummaryNas, UpdateNas } from './nas.schemas.js';
 import { TenantLimitsService } from '../tenant-limits/tenant-limits.js';
 
@@ -70,44 +71,57 @@ export class NasService {
 
   /** Registers a device. The RADIUS secret is in this response only: configure it on the router now. */
   async create(user: AuthUser, input: CreateNas) {
+    // Two routers added at once can pick the same free address; the unique index refuses one, which picks again.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.createOnce(user, input);
+      } catch (e) {
+        const keyTaken = isUniqueViolation(e, 'wgPublicKey');
+        if (!isUniqueViolation(e) || keyTaken || input.tunnelIp || attempt >= 9) {
+          if (keyTaken) throw new ConflictException('This WireGuard key is already registered');
+          if (isUniqueViolation(e)) throw new ConflictException('A device with this address already exists');
+          throw e;
+        }
+      }
+    }
+  }
+
+  private async createOnce(user: AuthUser, input: CreateNas) {
     const tenantId = tenantScope(user, input.tenantId);
     await this.limits.assertRoom(tenantId, 'servers', 1);
-    const apiPassEnc = input.apiPassword ? this.encrypt(input.apiPassword) : null;
+    // With no password given the server makes one: the script carries it, so nobody has to copy it by hand.
+    const apiPassword = input.apiPassword ?? (this.crypto.isConfigured ? newRadiusSecret() : undefined);
+    const apiUser = input.apiUser ?? (apiPassword ? DEFAULT_API_USER : undefined);
+    const apiPassEnc = apiPassword ? this.encrypt(apiPassword) : null;
     if (input.groupId) await this.groupOf(tenantId, input.groupId);
     const secret = newRadiusSecret();
     const keys = input.wgPublicKey ? null : newWireguardKeys();
     const wgPublicKey = input.wgPublicKey ?? keys!.publicKey;
     const tunnelIp = input.tunnelIp ?? nextTunnelIp((await this.db.nasDevice.findMany({ select: { tunnelIp: true } })).map((d) => d.tunnelIp));
     if (!tunnelIp) throw new ConflictException('No free tunnel address is left');
-    try {
-      return await this.db.$transaction(async (tx) => {
-        const nas = await tx.nasDevice.create({
-          data: {
-            tenantId,
-            nasname: tunnelIp, // FreeRADIUS matches the packet's source address against this
-            tunnelIp,
-            shortname: input.shortname,
-            secret,
-            wgPublicKey,
-            description: input.description ?? null,
-            apiUser: input.apiUser ?? null,
-            apiPassEnc,
-            apiPort: input.apiPort,
-            groupId: input.groupId ?? null,
-            latitude: input.latitude ?? null,
-            longitude: input.longitude ?? null,
-            address: input.address ?? null,
-          },
-        });
-        await this.audit.record({ tenantId, actor: user.id, action: 'nas.create', entity: 'NasDevice', entityId: String(nas.id), meta: { tunnelIp: nas.tunnelIp, shortname: nas.shortname } }, tx);
-        const { script, missing } = routerScript(nas, provisionSettings(), { radiusSecret: secret, privateKey: keys?.privateKey, apiPassword: input.apiPassword });
-        return { ...presentNas(nas, (await this.activity([nas])).get(nas.id)!, await this.groupName(nas)), radiusSecret: secret, routerosScript: script, missingSettings: missing, note: 'FreeRADIUS reads devices when it starts or reloads; the secret is shown only now.' };
+    return await this.db.$transaction(async (tx) => {
+      const nas = await tx.nasDevice.create({
+        data: {
+          tenantId,
+          nasname: tunnelIp, // FreeRADIUS matches the packet's source address against this
+          tunnelIp,
+          shortname: input.shortname,
+          secret,
+          wgPublicKey,
+          description: input.description ?? null,
+          apiUser: apiUser ?? null,
+          apiPassEnc,
+          apiPort: input.apiPort,
+          groupId: input.groupId ?? null,
+          latitude: input.latitude ?? null,
+          longitude: input.longitude ?? null,
+          address: input.address ?? null,
+        },
       });
-    } catch (e) {
-      if (isUniqueViolation(e, 'wgPublicKey')) throw new ConflictException('This WireGuard key is already registered');
-      if (isUniqueViolation(e)) throw new ConflictException(`A device with address ${tunnelIp} already exists`);
-      throw e;
-    }
+      await this.audit.record({ tenantId, actor: user.id, action: 'nas.create', entity: 'NasDevice', entityId: String(nas.id), meta: { tunnelIp: nas.tunnelIp, shortname: nas.shortname } }, tx);
+      const { script, missing } = routerScript(nas, provisionSettings(), { radiusSecret: secret, privateKey: keys?.privateKey, apiPassword });
+      return { ...presentNas(nas, (await this.activity([nas])).get(nas.id)!, await this.groupName(nas)), radiusSecret: secret, routerosScript: script, missingSettings: missing, note: 'FreeRADIUS reads devices when it starts or reloads; the secret is shown only now.' };
+    });
   }
 
   async list(user: AuthUser, q: ListNas) {
@@ -229,7 +243,7 @@ export class NasService {
       const act: Activity = { lastAccountingAt: a?.last ?? null, openSessions: a?.open ?? 0, failedCommands: failedOf.get(n.nasname) ?? 0 };
       out.set(n.id, {
         ...act,
-        health: deviceHealth({ now, isActive: n.isActive, probe: { at: n.lastProbeAt, ok: n.probeOk, cpuLoad: n.cpuLoad }, lastAccountingAt: act.lastAccountingAt, failedCommands: act.failedCommands }),
+        health: deviceHealth({ now, isActive: n.isActive, tunnel: tunnelStatus(n, now), probe: { at: n.lastProbeAt, ok: n.probeOk, cpuLoad: n.cpuLoad, error: n.probeError }, lastAccountingAt: act.lastAccountingAt, failedCommands: act.failedCommands }),
       });
     }
     return out;
@@ -254,15 +268,22 @@ export class NasService {
     }
   }
 
-  /** Replaces the RADIUS secret (a router was lost or reset). Shown once, like at creation. */
+  /**
+   * Replaces the RADIUS secret (a router was lost or reset). Shown once, like at creation. The API login the server looks after gets a
+   * new password with it, and takes the place of a missing one or of the router's own `admin`, so pasting this script repairs both.
+   * A login the operator chose is left as it is.
+   */
   async rotateSecret(user: AuthUser, id: number) {
     const existing = await this.find(user, id);
     const secret = newRadiusSecret();
+    const ours = !existing.apiUser || !existing.apiPassEnc || isRouterAdmin(existing.apiUser) || existing.apiUser === DEFAULT_API_USER;
+    const apiPassword = ours && this.crypto.isConfigured ? newRadiusSecret() : undefined;
+    const apiUser = apiPassword && (!existing.apiUser || isRouterAdmin(existing.apiUser)) ? DEFAULT_API_USER : existing.apiUser;
     await this.db.$transaction(async (tx) => {
-      await tx.nasDevice.update({ where: { id }, data: { secret } });
+      await tx.nasDevice.update({ where: { id }, data: { secret, apiUser, ...(apiPassword && { apiPassEnc: this.encrypt(apiPassword) }) } });
       await this.audit.record({ tenantId: existing.tenantId, actor: user.id, action: 'nas.rotate-secret', entity: 'NasDevice', entityId: String(id) }, tx);
     });
-    const { script, missing } = routerScript(existing, provisionSettings(), { radiusSecret: secret });
+    const { script, missing } = routerScript({ ...existing, apiUser }, provisionSettings(), { radiusSecret: secret, apiPassword });
     return { id, radiusSecret: secret, routerosScript: script, missingSettings: missing };
   }
 

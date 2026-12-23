@@ -95,6 +95,14 @@ export class VouchersController {
     return this.vouchers.get(user, code);
   }
 
+  /** Gives a customer a new card in place of a sold one that was never used. Asking again returns the same new card. */
+  @Staff('vouchers.manage')
+  @Post('vouchers/:code/reissue')
+  @HttpCode(200)
+  reissue(@CurrentUser() user: AuthUser, @Param('code', { schema: codeSchema }) code: string) {
+    return this.vouchers.reissue(user, code);
+  }
+
   @Staff('vouchers.manage')
   @Post('vouchers/:code/disable')
   disable(@CurrentUser() user: AuthUser, @Param('code', { schema: codeSchema }) code: string) {

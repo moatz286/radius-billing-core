@@ -6,6 +6,15 @@ import { parseProbeConfig } from './probe-config.js';
 
 const SAMPLE_RETENTION_DAYS = 7;
 
+/**
+ * The hub writes every tunnel's last handshake each minute. When it says a tunnel is down there is nothing to connect to, and waiting
+ * for the timeout on each such router would hold up the ones that work. An old or missing report says nothing, so those are tried.
+ */
+export function tunnelIsDown(d: { wgCheckedAt: Date | null; wgHandshakeAt: Date | null }, now = Date.now()): boolean {
+  if (!d.wgCheckedAt || now - d.wgCheckedAt.getTime() > 5 * 60_000) return false;
+  return !d.wgHandshakeAt || now - d.wgHandshakeAt.getTime() > 15 * 60_000;
+}
+
 export interface ProbeReport {
   probed: number;
   ok: number;
@@ -63,6 +72,7 @@ export class DeviceProbeService implements OnApplicationBootstrap, OnModuleDestr
         const d = devices[i]!;
         report.probed++;
         try {
+          if (tunnelIsDown(d)) throw new RouterOsError('The tunnel is down', 'unreachable');
           const h = await probeRouter({
             host: d.tunnelIp,
             port: d.apiPort,

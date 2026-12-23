@@ -10,7 +10,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { TenantLimitsService } from '../tenant-limits/tenant-limits.js';
 import { TenantsService } from '../tenants/tenants.service.js';
 import { firstInvoice } from '@app/radius';
-import { PLATFORM_TIERS, tierLimits } from './platform-tiers.js';
+import { PlatformTiersService, tierLimits } from '../platform-tiers/platform-tiers.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 export const signupSchema = z.object({
@@ -32,7 +32,7 @@ export const registerSchema = z.object({
   email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
   phone: z.string().trim().regex(/^\+?[0-9 ()-]{7,20}$/, 'A phone number'),
   password: z.string().min(12, 'Use at least 12 characters').max(1024),
-  tier: z.string().trim().refine((v) => v in PLATFORM_TIERS, 'Choose a package'),
+  tier: z.string().trim().min(1).max(40),
   desiredSlug: signupSchema.shape.desiredSlug,
   website: z.string().max(200).optional(),
 });
@@ -60,6 +60,7 @@ export class SignupRequestsService {
     private readonly audit: AuditService,
     private readonly tenants: TenantsService,
     private readonly limits: TenantLimitsService,
+    private readonly tiers: PlatformTiersService,
   ) {}
 
   /**
@@ -68,6 +69,7 @@ export class SignupRequestsService {
    */
   async register(input: Register) {
     if (input.website) return { slug: 'pending', email: input.email }; // a bot: look as if it worked, create nothing
+    const tier = await this.tiers.choose(input.tier, true);
     const recent = await this.db.signupRequest.count({ where: { email: input.email, createdAt: { gt: new Date(Date.now() - DAY) } } });
     if (recent >= 3) throw new HttpException('Too many attempts. Try again later.', 429);
     const base = input.desiredSlug ?? (slugBase(input.companyName).length >= 3 ? slugBase(input.companyName) : 'net');
@@ -85,11 +87,10 @@ export class SignupRequestsService {
       }
     }
     if (!tenant) throw new ConflictException('Could not find a free address. Try again.');
-    const tier = PLATFORM_TIERS[input.tier]!;
     await this.limits.write(tenant.id, tierLimits(tier), 'signup');
     // Billing starts now: the first month is due after a trial; the job issues each next one and suspends on non-payment.
     await this.db.providerBilling.create({ data: { tenantId: tenant.id, tier: input.tier, price: tier.price } });
-    await this.db.providerInvoice.create({ data: firstInvoice(tenant.id, input.tier, tier.price) });
+    await this.db.providerInvoice.create({ data: firstInvoice(tenant.id, input.tier, tier.price.toString()) });
     await this.db.signupRequest.create({
       data: { companyName: input.companyName, contactName: input.contactName, email: input.email, phone: input.phone, tier: input.tier, desiredSlug: tenant.slug, status: 'APPROVED', note: 'Self-service sign-up: provider created automatically.' },
     });

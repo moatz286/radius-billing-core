@@ -51,6 +51,18 @@ describe.skipIf(!PG)('DeviceProbeService', () => {
     });
   const reload = (id: number) => db.nasDevice.findUniqueOrThrow({ where: { id } });
 
+  it('does not wait on a router whose tunnel the hub says is down', async () => {
+    const d = await device(10, quiet.port, { wgCheckedAt: new Date(), wgHandshakeAt: new Date(Date.now() - 3_600_000) });
+    const at = Date.now();
+    expect(await new DeviceProbeService(db, crypto).probeOnce()).toMatchObject({ ok: 0, failed: 1 });
+    expect(Date.now() - at).toBeLessThan(400); // the timeout is 500 ms
+    expect(await reload(d.id)).toMatchObject({ probeOk: false, probeError: 'The tunnel is down' });
+    // An old report says nothing, so the router is tried.
+    await db.nasDevice.update({ where: { id: d.id }, data: { wgCheckedAt: new Date(Date.now() - 3_600_000), apiPort: up.port } });
+    expect(await new DeviceProbeService(db, crypto).probeOnce()).toMatchObject({ ok: 1, failed: 0 });
+    await db.nasDevice.delete({ where: { id: d.id } });
+  });
+
   it('records what a reachable router reports, and marks it seen', async () => {
     const d = await device(11, up.port);
     const report = await new DeviceProbeService(db, crypto).probeOnce();

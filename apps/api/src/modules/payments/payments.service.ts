@@ -325,7 +325,12 @@ export class PaymentsApiService {
     if (ref.status === 'PAID' && ref.purpose === 'ONLINE_SALE') {
       const ledger = await this.db.transaction.findUnique({ where: { id: ref.transactionId } });
       const meta = (ledger?.meta ?? {}) as { voucherCode?: string };
-      if (meta.voucherCode) out.voucher = { code: meta.voucherCode };
+      if (meta.voucherCode) {
+        // The card the customer holds now: the one sold, or the one given in its place.
+        let v = await this.db.voucher.findUnique({ where: { username: meta.voucherCode }, select: { username: true, replacedById: true } });
+        while (v?.replacedById) v = await this.db.voucher.findUnique({ where: { id: v.replacedById }, select: { username: true, replacedById: true } });
+        out.voucher = { code: v?.username ?? meta.voucherCode };
+      }
     }
     return out;
   }

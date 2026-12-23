@@ -185,6 +185,7 @@ describe.skipIf(!TEST_DB_URL)('device health and provisioning', () => {
     });
     it('shows the script later without the secret, and a new one after rotating', async () => {
       const d = await make();
+      await t.db.nasDevice.update({ where: { id: d.id }, data: { apiUser: null, apiPassEnc: null } }); // added before the server made logins
       const later = (await t.call('GET', `/nas/${d.id}/provision`, { token: adminA.token })).body;
       expect(later.routerosScript).toContain('<RADIUS shared secret>');
       expect(later.routerosScript).not.toContain(d.radiusSecret);
@@ -192,6 +193,27 @@ describe.skipIf(!TEST_DB_URL)('device health and provisioning', () => {
       const rotated = (await t.call('POST', `/nas/${d.id}/rotate-secret`, { token: adminA.token })).body;
       expect(rotated.routerosScript).toContain(`secret="${rotated.radiusSecret}"`);
       expect(rotated.radiusSecret).not.toBe(d.radiusSecret);
+      expect(rotated.routerosScript).toContain('/user add name="kartnet-api"'); // and repairs the missing API login
+    });
+    it('makes its own API login when none is given, and never takes the router\'s admin', async () => {
+      const d = await make();
+      expect(d.routerosScript).toMatch(/\/user add name="kartnet-api" group=billing-read password="[A-Za-z0-9_-]{24}"/);
+      expect((await t.call('GET', `/nas/${d.id}`, { token: adminA.token })).body).toMatchObject({ apiUser: 'kartnet-api', hasApiPassword: true });
+      expect((await t.call('POST', '/nas', { token: adminA.token, body: body({ apiUser: 'Admin', apiPassword: 'pw' }) })).status).toBe(400);
+      expect((await t.call('PATCH', `/nas/${d.id}`, { token: adminA.token, body: { apiUser: 'admin' } })).status).toBe(400);
+      // Saved before this was refused: a new secret moves it to a login of its own.
+      await t.db.nasDevice.update({ where: { id: d.id }, data: { apiUser: 'admin' } });
+      const fixed = (await t.call('POST', `/nas/${d.id}/rotate-secret`, { token: adminA.token })).body;
+      expect(fixed.routerosScript).not.toContain('name="admin"');
+      expect(fixed.routerosScript).toContain('/user add name="kartnet-api"');
+      // A login the operator chose keeps its password.
+      const own = await make({ apiUser: 'billing', apiPassword: 'pw' });
+      expect((await t.call('POST', `/nas/${own.id}/rotate-secret`, { token: adminA.token })).body.routerosScript).not.toContain('kartnet-api');
+    });
+    it('adds many routers at once, each with its own address', async () => {
+      const made = await Promise.all(Array.from({ length: 8 }, (_, i) => t.call('POST', '/nas', { token: adminA.token, body: { shortname: `Bulk ${i}` } })));
+      expect(made.map((r) => r.status)).toEqual(Array(8).fill(201));
+      expect(new Set(made.map((r) => r.body.tunnelIp)).size).toBe(8);
     });
     it('names the server settings that are not set instead of inventing them', async () => {
       const saved = process.env.WG_HUB_ENDPOINT;
