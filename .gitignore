@@ -9,3 +9,6 @@ libs/database/src/generated/
 # Terraform
 .terraform/
 *.tfstate*
+
+# Receipts stored on disk when no bucket is set
+/.receipts/
