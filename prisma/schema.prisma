@@ -54,15 +54,15 @@ enum CallbackStatus {
 }
 
 model Tenant {
-  id        String   @id @default(uuid()) @db.Uuid
-  slug      String   @unique
-  name      String
-  currency  String   @default("SDG")
-  status    String   @default("ACTIVE")
-  settings  Json     @default("{}")
-  createdAt DateTime @default(now())
+  id          String   @id @default(uuid()) @db.Uuid
+  slug        String   @unique
+  name        String
+  currency    String   @default("SDG")
+  status      String   @default("ACTIVE")
+  settings    Json     @default("{}")
+  createdAt   DateTime @default(now())
   /// The super admin who created the provider; null for one that signed up itself, which every super admin sees.
-  createdById String? @db.Uuid
+  createdById String?  @db.Uuid
 
   @@index([createdById])
 }
@@ -237,21 +237,23 @@ model VoucherBatch {
 }
 
 model Voucher {
-  id          String        @id @default(uuid()) @db.Uuid
-  tenantId    String        @db.Uuid
-  batchId     String?       @db.Uuid
-  planId      String        @db.Uuid
-  resellerId  String?       @db.Uuid
-  username    String        @unique // the printed code, globally unique
-  status      VoucherStatus @default(UNUSED)
-  boundMac    String?
-  soldAt      DateTime?
-  activatedAt DateTime?
-  expiresAt   DateTime?
+  id           String        @id @default(uuid()) @db.Uuid
+  tenantId     String        @db.Uuid
+  batchId      String?       @db.Uuid
+  planId       String        @db.Uuid
+  resellerId   String?       @db.Uuid
+  username     String        @unique // the printed code, globally unique
+  status       VoucherStatus @default(UNUSED)
+  boundMac     String?
+  soldAt       DateTime?
+  activatedAt  DateTime?
+  expiresAt    DateTime?
   /// Set when an administrator deletes the card: the login is removed, the row stays as the record.
-  deletedAt   DateTime?
-  deletedBy   String?       @db.Uuid
-  createdAt   DateTime      @default(now())
+  deletedAt    DateTime?
+  deletedBy    String?       @db.Uuid
+  /// The card given to the customer in place of this one. A card is replaced once; the sale moves to the new card.
+  replacedById String?       @unique @db.Uuid
+  createdAt    DateTime      @default(now())
 
   @@index([tenantId, deletedAt])
   @@index([tenantId, status])
@@ -823,19 +825,19 @@ enum SignupStatus {
 
 /// A company asking for a provider account on the platform, from the public sign-up page. A super admin follows it up and, when it is approved, creates the provider.
 model SignupRequest {
-  id           String       @id @default(uuid()) @db.Uuid
-  companyName  String
-  contactName  String
-  email        String
-  phone        String
-  tier         String?
-  desiredSlug  String?
-  message      String?
-  status       SignupStatus @default(NEW)
-  note         String?
-  handledBy    String?
-  createdAt    DateTime     @default(now())
-  updatedAt    DateTime     @updatedAt
+  id          String       @id @default(uuid()) @db.Uuid
+  companyName String
+  contactName String
+  email       String
+  phone       String
+  tier        String?
+  desiredSlug String?
+  message     String?
+  status      SignupStatus @default(NEW)
+  note        String?
+  handledBy   String?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
 
   @@index([status, createdAt])
   @@index([email, createdAt])
@@ -845,6 +847,24 @@ enum ProviderInvoiceStatus {
   OPEN
   PAID
   VOID
+}
+
+/// A package the platform sells to providers. Prices here are for new sign-ups and changes of package: what a provider already pays is on its ProviderBilling row.
+model PlatformTier {
+  code            String   @id
+  nameAr          String
+  nameEn          String
+  subscribers     Int
+  servers         Int
+  cards           Int
+  /// Free extras on top, included in the limits a provider gets.
+  giftSubscribers Int      @default(0)
+  giftCards       Int      @default(0)
+  /// Monthly, in SDG.
+  price           Decimal  @db.Decimal(14, 2)
+  /// Offered to new providers. One that is off stays for those already on it.
+  isActive        Boolean  @default(true)
+  updatedAt       DateTime @updatedAt
 }
 
 /// What a provider pays the platform: its package and monthly price. A provider without a row is not billed (created by a super admin by hand).
@@ -1004,13 +1024,13 @@ enum TicketAuthor {
 
 /// A support request a subscriber opens from the customer app; the provider's staff answer it.
 model SupportTicket {
-  id            String       @id @default(uuid()) @db.Uuid
-  tenantId      String       @db.Uuid
-  subscriberId  String       @db.Uuid
+  id            String           @id @default(uuid()) @db.Uuid
+  tenantId      String           @db.Uuid
+  subscriberId  String           @db.Uuid
   subject       String
-  status        TicketStatus @default(OPEN)
-  lastMessageAt DateTime     @default(now())
-  createdAt     DateTime     @default(now())
+  status        TicketStatus     @default(OPEN)
+  lastMessageAt DateTime         @default(now())
+  createdAt     DateTime         @default(now())
   closedAt      DateTime?
   messages      SupportMessage[]
 

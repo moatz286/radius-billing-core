@@ -37,6 +37,29 @@ interface Row {
   kind: 'VOUCHER' | 'SUBSCRIBER' | null;
   status: string | null;
   planCode: string | null;
+  deleted: boolean;
+  replaced: boolean;
+  boundMac: string | null;
+}
+
+/**
+ * The likeliest cause of a rejected login, from what the account is now (FreeRADIUS logs only that it refused). `check_password` is
+ * what is left when nothing is wrong with the account: a mistyped password, or more devices at once than the plan allows.
+ */
+export type RejectReason = 'unknown_account' | 'replaced' | 'deleted' | 'disabled' | 'expired' | 'depleted' | 'refunded' | 'other_device' | 'check_password';
+
+const hex = (mac: string) => mac.replace(/[^0-9a-f]/gi, '').toUpperCase();
+
+export function rejectReason(r: { kind: string | null; status: string | null; deleted: boolean; replaced: boolean; boundMac: string | null; mac: string | null }): RejectReason {
+  if (!r.kind) return 'unknown_account';
+  if (r.replaced) return 'replaced';
+  if (r.deleted || r.status === 'TRASHED') return 'deleted';
+  if (r.status === 'DISABLED') return 'disabled';
+  if (r.status === 'EXPIRED') return 'expired';
+  if (r.status === 'DEPLETED') return 'depleted';
+  if (r.status === 'REFUNDED') return 'refunded';
+  if (r.boundMac && r.mac && hex(r.boundMac) !== hex(r.mac)) return 'other_device';
+  return 'check_password';
 }
 
 @Injectable()
@@ -102,7 +125,8 @@ export class LogsService {
     const rows = await this.db.$queryRaw<Row[]>(Prisma.sql`
       SELECT p.id::text AS id, p.username, p.reply, p.calledstationid AS device, p.callingstationid AS mac, p.authdate AS at,
              CASE WHEN v.id IS NOT NULL THEN 'VOUCHER' WHEN s.id IS NOT NULL THEN 'SUBSCRIBER' END AS kind,
-             COALESCE(v.status::text, s.status::text) AS status, pl.code AS "planCode"
+             COALESCE(v.status::text, s.status::text) AS status, pl.code AS "planCode",
+             (v."deletedAt" IS NOT NULL) AS deleted, (v."replacedById" IS NOT NULL) AS replaced, v."boundMac" AS "boundMac"
       FROM radpostauth p
       LEFT JOIN "Voucher" v ON v.username = p.username
       LEFT JOIN "Subscriber" s ON s.username = p.username
@@ -115,8 +139,10 @@ export class LogsService {
       username: r.username,
       accepted: r.reply === 'Access-Accept',
       at: r.at,
-      mac: r.mac,
-      device: r.device,
+      mac: r.mac || null,
+      device: r.device || null,
+      /** Why, when it was rejected. */
+      reason: r.reply === 'Access-Accept' ? null : rejectReason(r),
       account: r.kind ? { kind: r.kind, status: r.status, planCode: r.planCode } : null,
     }));
     return { items, nextCursor: rows.length > q.limit ? items[items.length - 1].id : null };

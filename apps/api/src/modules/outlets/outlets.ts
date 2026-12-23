@@ -85,7 +85,7 @@ export class OutletsService {
              coalesce(sum(p.price) FILTER (WHERE v.status <> 'REFUNDED'), 0) AS handed,
              coalesce(sum(p.price) FILTER (WHERE v.status IN ('ACTIVE', 'EXPIRED', 'DEPLETED')), 0) AS "usedValue"
       FROM "VoucherBatch" b
-      JOIN "Voucher" v ON v."batchId" = b.id
+      JOIN "Voucher" v ON v."batchId" = b.id AND v."replacedById" IS NULL
       JOIN "Plan" p ON p.id = v."planId"
       WHERE b."outletId" = ANY(${ids}::uuid[])
       GROUP BY b."outletId"`;
@@ -128,7 +128,7 @@ export class OutletsService {
         SELECT b.id, b."planId", p.code AS "planCode", p.name AS "planName", b.quantity, b."createdAt",
                count(v.id) FILTER (WHERE v.status IN ('ACTIVE', 'EXPIRED', 'DEPLETED'))::int AS used,
                count(v.id) FILTER (WHERE v.status = 'UNUSED')::int AS unused
-        FROM "VoucherBatch" b JOIN "Plan" p ON p.id = b."planId" LEFT JOIN "Voucher" v ON v."batchId" = b.id
+        FROM "VoucherBatch" b JOIN "Plan" p ON p.id = b."planId" LEFT JOIN "Voucher" v ON v."batchId" = b.id AND v."replacedById" IS NULL
         WHERE b."outletId" = ${id}::uuid GROUP BY b.id, p.id ORDER BY b."createdAt" DESC, b.id DESC LIMIT 100`,
     ]);
     return { ...present(o, stats[0]), batches };

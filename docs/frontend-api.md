@@ -52,6 +52,7 @@ Every error is `{ "statusCode": 409, "error": "Conflict", "message": "…English
 | `REMOTE_ACCESS_NOT_CONFIGURED` | 409 | switching remote Winbox on when the server has no `WINBOX_PUBLIC_HOST` | |
 | `REMOTE_ACCESS_NO_PORT` | 409 | every remote access port is taken | |
 | `DEVICE_INACTIVE` | 409 | switching remote access on for a device that is switched off | |
+| `VOUCHER_NOT_REISSUABLE` | 409 | the card was used, never sold, refunded or deleted, so it cannot be replaced | |
 | `APP_NOT_ENABLED` | 403 | the provider has not switched the customer app on | |
 | `APP_PERMISSION_DENIED` | 403 | the provider has not allowed this in the customer app | `permission` |
 | `APP_ACCOUNT_LOCKED` | 429 | five wrong passwords in a row; try again in 15 minutes | |
@@ -166,6 +167,11 @@ names, so no second lookup is needed:
 ```
 `resellerName` is `null` for stock with no reseller. The same fields are on `GET /vouchers/:code` and the disable/enable replies.
 
+`POST /vouchers/:code/reissue` (`vouchers.manage`) replaces a **sold card that was never used** with a new one: same plan, batch, reseller, sale time
+and added gigabytes. The old card stops working in the same transaction, no sale is recorded and nothing is charged. Answers the new card
+plus `replaces` and `replayed`; asking again returns the same new card. 409 `VOUCHER_NOT_REISSUABLE` for a card that was used, never sold,
+refunded or deleted. A retried sale, a refund and the online payment page all follow the card to its replacement.
+
 `GET /vouchers/export` (tenant admin; 10 a minute per user): the same filters (no paging) → `text/csv; charset=utf-8`,
 `Content-Disposition: attachment; filename="vouchers-2026-11-27.csv"`. Starts with a UTF-8 byte order mark; header
 `Code,Status,Plan code,Plan,Reseller,Batch,Sold at,Activated at,Expires at,Created at`; dates `2026-11-27 14:05:09` in
@@ -213,15 +219,26 @@ See `devices.md`: `GET /nas` (with `status` and `q`), `GET /nas/summary`, `POST 
 
 See `subscribers.md`: customers with a standing PPPoE or hotspot login, renewed with `POST /subscribers/:id/renew`, with a balance and debt, bulk actions and the provider's policies (`/settings/subscribers`).
 
+## Platform packages
+
+What providers sign up to. `GET /platform/tiers` (public): the ones on offer, cheapest first:
+`{ code, nameAr, nameEn, subscribers, servers, cards, giftSubscribers, giftCards, price, isActive }`. The platform owner reads all of them at
+`GET /platform/tiers/all` and creates or replaces one with `PUT /platform/tiers/:code` (the fields above without `code`; `price` is a number).
+`isActive: false` stops offering it. A change reaches new sign-ups and later changes of package only: what a provider pays is stored on the
+provider (`PUT /tenants/:id/billing`).
+
 ## Login attempts
 
 `GET /logs/logins` (any signed-in user; a reseller sees only their own customers): every attempt FreeRADIUS answered, newest first.
 Query: `username` (a voucher code in any case, or a subscriber's name), `result` = `accepted` | `rejected`, `from`/`to` (Khartoum days), `limit`, `cursor`, `tenantId` (super admin).
 ```json
-{ "items": [ { "id": "812", "username": "ali.home", "accepted": false, "at": "…", "mac": "AA:BB:CC:00:00:01", "device": "pppoe-in1",
+{ "items": [ { "id": "812", "username": "ali.home", "accepted": false, "at": "…", "mac": "AA:BB:CC:00:00:01", "device": "pppoe-in1", "reason": "expired",
                "account": { "kind": "SUBSCRIBER", "status": "EXPIRED", "planCode": "HOME" } } ], "nextCursor": "790" }
 ```
 `account` is what the name belongs to **now** (`VOUCHER` or `SUBSCRIBER`, its status, its plan), which usually explains a rejection; `null` for a name that belongs to nobody.
+`reason` is the likeliest cause of a rejection, worked out from what the account is now (`null` when accepted): `unknown_account`, `replaced`,
+`deleted`, `disabled`, `expired`, `depleted`, `refunded`, `other_device`, or `check_password` (the account is fine: a wrong password, or more
+devices than the plan allows).
 - The attempted password is **not stored and never returned**. (FreeRADIUS used to log it in clear text; it no longer does, and existing rows were cleared.)
 - An attempt for a name that belongs to no one cannot be tied to a provider, so a tenant does not see those: only a super admin does.
 

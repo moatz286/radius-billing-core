@@ -133,7 +133,7 @@ export class CardDesignsService {
     if (q.designId && !design) throw new NotFoundException('Design not found');
     const [plan, vouchers] = await Promise.all([
       this.db.plan.findUniqueOrThrow({ where: { id: batch.planId } }),
-      this.db.voucher.findMany({ where: { batchId }, select: { username: true }, orderBy: { username: 'asc' } }),
+      this.db.voucher.findMany({ where: { batchId, replacedById: null }, select: { username: true }, orderBy: { username: 'asc' } }),
     ]);
     const config: DesignConfig = designConfigSchema.parse(design?.config ?? {});
     const tenant = await this.db.tenant.findUniqueOrThrow({ where: { id: batch.tenantId }, select: { slug: true } });

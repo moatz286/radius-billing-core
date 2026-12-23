@@ -200,7 +200,7 @@ export class WalletService {
       throw conflict(ErrorCode.IDEMPOTENCY_KEY_REUSED, 'This Idempotency-Key was already used for a different sale');
     }
     const batch = prior.batchId ? await this.db.voucherBatch.findUnique({ where: { id: prior.batchId } }) : null;
-    const codes = prior.batchId ? (await this.db.voucher.findMany({ where: { batchId: prior.batchId }, select: { username: true }, orderBy: { username: 'asc' } })).map((v) => v.username) : [];
+    const codes = prior.batchId ? (await this.db.voucher.findMany({ where: { batchId: prior.batchId, replacedById: null }, select: { username: true }, orderBy: { username: 'asc' } })).map((v) => v.username) : [];
     const plan = await this.db.plan.findUnique({ where: { id: input.planId } });
     return { ...this.presentSale(prior, { codes, layout: batch?.layout ?? 'T80', plan }), replayed: true };
   }
@@ -252,7 +252,7 @@ export class WalletService {
         if (await tx.transaction.findUnique({ where: { idempotencyKey: `refund:${sale.id}` }, select: { id: true } })) {
           throw conflict(ErrorCode.SALE_ALREADY_REFUNDED, 'This sale was already refunded');
         }
-        const vouchers = await tx.voucher.findMany({ where: { batchId: sale.batchId! }, select: { id: true, username: true, status: true } });
+        const vouchers = await tx.voucher.findMany({ where: { batchId: sale.batchId!, replacedById: null }, select: { id: true, username: true, status: true } });
         if (vouchers.some((v) => v.status !== 'UNUSED')) throw conflict(ErrorCode.REFUND_VOUCHERS_IN_USE, 'Some of these vouchers are already in use; they cannot be refunded');
         const refund = sale.amount.negated();
         // A reseller's sale returns money to the wallet; an admin's direct sale had no wallet to return it to.

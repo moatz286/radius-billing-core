@@ -8,7 +8,7 @@ import { AccessPolicy } from '../../common/access.policy.js';
 import { tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
-import { PLATFORM_TIERS, tierLimits } from '../signup-requests/platform-tiers.js';
+import { PlatformTiersModule, PlatformTiersService, tierLimits } from '../platform-tiers/platform-tiers.js';
 import { TenantLimitsService } from '../tenant-limits/tenant-limits.js';
 
 const tenantQuery = z.object({ tenantId: z.uuid().optional() });
@@ -19,7 +19,7 @@ const payInvoiceSchema = z.object({
   note: z.string().trim().max(500).optional(),
 });
 const setBillingSchema = z.object({
-  tier: z.string().trim().refine((v) => v in PLATFORM_TIERS, 'Choose a package'),
+  tier: z.string().trim().min(1).max(40),
   /** Overrides the package price for this provider (a discount, or a special deal). */
   price: z.number().min(0).max(1_000_000_000).optional(),
   graceDays: z.number().int().min(0).max(60).optional(),
@@ -40,6 +40,7 @@ export class ProviderBillingService {
     private readonly db: DatabaseService,
     private readonly audit: AuditService,
     private readonly limits: TenantLimitsService,
+    private readonly tiers: PlatformTiersService,
   ) {}
 
   /** A provider's own package, what it owes and its invoices. A super admin names the provider. */
@@ -101,8 +102,8 @@ export class ProviderBillingService {
   async set(user: AuthUser, tenantId: string, input: z.infer<typeof setBillingSchema>) {
     tenantScope(user, tenantId); // a provider this super admin may act on
     if (!(await this.db.tenant.count({ where: { id: tenantId } }))) throw new NotFoundException('Provider not found');
-    const tier = PLATFORM_TIERS[input.tier]!;
-    const price = input.price ?? tier.price;
+    const tier = await this.tiers.choose(input.tier, false);
+    const price = input.price ?? tier.price.toNumber();
     await this.db.$transaction(async (tx) => {
       await tx.providerBilling.upsert({
         where: { tenantId },
@@ -152,5 +153,5 @@ export class ProviderBillingController {
   }
 }
 
-@Module({ imports: [DatabaseModule], controllers: [ProviderBillingController], providers: [ProviderBillingService], exports: [ProviderBillingService] })
+@Module({ imports: [DatabaseModule, PlatformTiersModule], controllers: [ProviderBillingController], providers: [ProviderBillingService], exports: [ProviderBillingService] })
 export class ProviderBillingModule {}

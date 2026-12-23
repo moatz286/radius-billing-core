@@ -21,8 +21,9 @@ router password, except the one-time `radiusSecret` below.
 { "shortname": "Branch router", "tunnelIp": "10.200.1.2", "wgPublicKey": "<44 base64 chars>",
   "description": "Omdurman", "apiUser": "billing", "apiPassword": "router-password", "apiPort": 8729 }
 ```
-`shortname`, `tunnelIp` and `wgPublicKey` are required; the rest are optional (`apiPassword` needs `apiUser`; `apiPort`
-defaults to 8729). 409 if the tunnel address or the WireGuard key is already registered. Response: the device (below)
+Only `shortname` is required. Left out, the server picks the tunnel address, makes the WireGuard key, and makes a read-only API login
+(`kartnet-api`, random password) that the script creates. `apiPassword` needs `apiUser`; `apiPort` defaults to 8729. `apiUser` may not be
+`admin` (400). Many routers can be added at once: each gets its own address. 409 if the tunnel address or the WireGuard key is already registered. Response: the device (below)
 plus **`radiusSecret`** (shown only now), **`routerosScript`** (the set-up script with that secret in it),
 `missingSettings` (server settings the script still shows as `<placeholders>`) and a `note`.
 
@@ -130,6 +131,13 @@ tunnel interface, peers it with the hub, points RADIUS at FreeRADIUS, accepts di
 given) opens a **read-only** API that only the hub's address may use. `GET /nas/:id/provision` returns the same script
 later, with `<RADIUS shared secret>` in place of the secret (it is shown once).
 
+**The script never changes a router user it did not make.** The hub's login is read-only and limited to the hub's address, so an
+existing user of the same name is updated only if it is already in the script's own group `billing-read`; otherwise the script prints a
+warning and leaves it. (For a short time in December 2026 it did not check: a device saved with `apiUser: "admin"` had its admin's password
+replaced, made read-only and closed to everyone but the hub. `POST /nas/:id/rotate-secret` now moves such a device to `kartnet-api`.) To get
+back in, from any user still in the group `full`:
+`/user set [find name=admin] group=full address="" password="<a new password>"`. With no such user left, the router must be reset.
+
 The script can be pasted again: it replaces only what it made before (interface `wg-billing`, comments `billing` and
 `billing hub`). The later copy keeps the router's key, RADIUS secret and API password, so it is also how to repair a router.
 RouterOS makes no route from a WireGuard peer's `allowed-address`; the script adds the route to the hub itself. A router set up
@@ -152,6 +160,21 @@ The script needs the hub's details from the API's environment. A missing one sho
 | `WG_HUB_TUNNEL_IP` | the hub's address inside the tunnel |
 | `RADIUS_SERVER_TUNNEL_IP` | where FreeRADIUS listens in the tunnel (defaults to the hub) |
 
+### WireGuard or SSTP
+
+Routers dial the hub over WireGuard only. Compared with SSTP:
+
+| | WireGuard (UDP 51820) | SSTP (TCP 443 or 4443) |
+|---|---|---|
+| Speed on a lossy link | good | poor: TCP inside TCP, one lost packet stalls everything in the tunnel |
+| Cost on the hub | in the kernel, one interface for every router | a process and a TLS session per router |
+| After an address change or outage | carries on with the next packet | must notice, reconnect and sign in |
+| Network that blocks UDP | does not work | works: this is its one advantage |
+
+The tunnel carries RADIUS, disconnects, probes and Winbox, not customers' traffic, so throughput hardly matters and recovery does. Keep
+WireGuard. If routers are found on networks that block UDP (`tunnel_never` or `tunnel_down` on a router that has internet), try another UDP
+port first; an SSTP server on the hub for those routers alone would be the next step. It is not built.
+
 The hub's side: `GET /nas/wireguard/hub-peers` (platform operator) returns one `[Peer]` block per active router, to add to the
 hub's WireGuard config. The hub is one machine for the whole platform, so by design this lists **every** provider's routers
 (a public key and a tunnel address each; leaving a provider out would cut its routers off). `?tenantId=` narrows it to one of
@@ -165,10 +188,14 @@ and the last `probe`:
 | Status | When |
 |---|---|
 | `online` | the router answered a probe in the last 5 minutes, or sent accounting in the last 15 |
-| `degraded` | online, but CPU is 90% or more, or disconnects to it ran out of tries in the last hour |
-| `offline` | the latest probe failed **and** no accounting is arriving |
+| `degraded` | online, but CPU is 90% or more, or disconnects to it ran out of tries in the last hour; or it refuses the stored API login |
+| `offline` | the tunnel is down or the latest probe failed, **and** no accounting is arriving |
 | `unknown` | nothing recent either way: no API login, or the net-worker is not probing. Never reported as offline |
 | `disabled` | switched off |
+
+`reason` is one of `probe_ok`, `accounting_recent`, `high_cpu`, `commands_failing`, `login_refused` (reachable, but the API user or password is
+wrong; cards are not affected), `tunnel_never` (never connected), `tunnel_down` (no handshake for 15 minutes), `probe_failed` (the tunnel is
+fine but the API does not answer), `stale`, `no_data`, `switched_off`.
 
 ### The probe
 
@@ -181,7 +208,7 @@ stored passwords; without it nothing is probed and the log says why.
 |---|---|---|
 | `PROBE_INTERVAL_MS` | 60000 | time between passes |
 | `PROBE_TIMEOUT_MS` | 5000 | per router, for connecting and for each answer |
-| `PROBE_CONCURRENCY` | 10 | routers probed at once |
+| `PROBE_CONCURRENCY` | 10 | routers probed at once. A router whose tunnel the hub reports down is failed at once, so dead routers do not hold up the rest |
 | `ROUTEROS_TLS` | true | use the API-SSL service (8729). `false` uses the plain API |
 
 The connection does not verify the router's certificate: a router's own certificate is self-signed, and the connection runs

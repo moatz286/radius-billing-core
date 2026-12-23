@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService, Prisma, type Voucher } from '@app/database';
 import { blockVouchers, createVoucherBatch, provisionVouchers, deprovisionVouchers, enqueueDisconnects, unblockVouchers } from '@app/radius';
+import { ErrorCode, conflict } from '../../common/api-error.js';
 import { pageOf } from '../../common/pagination.js';
 import { resellerScope, tenantScope, tenantWhere } from '../../common/tenancy/tenant-scope.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -229,6 +230,40 @@ export class VouchersService {
       ...presentVoucher(v, await this.namesFor([v])),
       usage: { octets: Number(usage?.closedOctets ?? 0n), seconds: usage?.closedSeconds ?? 0, lastSessionAt: usage?.lastSessionAt ?? null },
     };
+  }
+
+  /**
+   * Replaces a sold card that was never used with a new one: same plan, batch, reseller, sale time and added gigabytes. The old login is
+   * removed in the same transaction, so only one of the two ever works, and no sale or money moves. A card is replaced once; asking
+   * again returns the card already given. A used card is refused, since a new one would give its data again.
+   */
+  async reissue(user: AuthUser, code: string) {
+    const old = await this.db.voucher.findFirst({ where: { ...this.visibleTo(user), username: code } });
+    if (!old) throw new NotFoundException('Voucher not found');
+    const plan = await this.db.plan.findUniqueOrThrow({ where: { id: old.planId } });
+    return this.db.$transaction(async (tx) => {
+      // The row lock makes a second request wait, then find the replacement.
+      await tx.$queryRaw`SELECT id FROM "Voucher" WHERE id = ${old.id}::uuid FOR UPDATE`;
+      const v = await tx.voucher.findUniqueOrThrow({ where: { id: old.id } });
+      if (v.replacedById) {
+        const given = await tx.voucher.findUniqueOrThrow({ where: { id: v.replacedById } });
+        return { ...presentVoucher(given, await this.namesFor([given])), replaces: v.username, replayed: true };
+      }
+      const usage = await tx.voucherUsage.findUnique({ where: { username: v.username } });
+      const [{ used }] = await tx.$queryRaw<{ used: boolean }[]>`SELECT EXISTS (SELECT 1 FROM radacct WHERE username = ${v.username}) AS used`;
+      const refuse = (why: string) => conflict(ErrorCode.VOUCHER_NOT_REISSUABLE, why);
+      if (v.deletedAt) throw refuse('This card was deleted');
+      if (!v.soldAt) throw refuse('This card was never sold; sell another one instead');
+      if (used || v.activatedAt || (v.status !== 'UNUSED' && v.status !== 'DISABLED')) throw refuse('This card was already used or refunded; sell a new one instead');
+      const [fresh] = await createVoucherBatch(tx, { tenantId: v.tenantId, planId: v.planId, radiusGroup: plan.radiusGroup, batchId: v.batchId, resellerId: v.resellerId, quantity: 1, soldAt: v.soldAt });
+      if (usage) await tx.voucherUsage.update({ where: { username: fresh! }, data: { closedOctets: usage.closedOctets, closedSeconds: usage.closedSeconds } });
+      const given = await tx.voucher.findUniqueOrThrow({ where: { username: fresh! } });
+      await tx.voucher.update({ where: { id: v.id }, data: { status: 'DISABLED', deletedAt: new Date(), deletedBy: user.id, replacedById: given.id } });
+      await deprovisionVouchers(tx, [v.username]);
+      await enqueueDisconnects(tx, [v.username], 'voucher-reissued', user.id);
+      await this.audit.record({ tenantId: v.tenantId, actor: user.id, action: 'voucher.reissue', entity: 'Voucher', entityId: v.id, meta: { from: v.username, to: given.username } }, tx);
+      return { ...presentVoucher(given, await this.namesFor([given])), replaces: v.username, replayed: false };
+    });
   }
 
   /** Refuses logins with this voucher. A session already online stays until it is disconnected. */
