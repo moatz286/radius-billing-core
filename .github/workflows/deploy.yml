@@ -115,7 +115,8 @@ jobs:
           # The API is public: portal, POS and mobile app call it.
           - name: api
             access: --allow-unauthenticated
-            extra: --min-instances 0
+            # Production keeps one instance awake, so the first visitor after a quiet spell does not wait for a start.
+            extra: --min-instances ${{ github.ref_name == 'main' && 1 || 0 }} --cpu-boost
             secrets: DATABASE_URL=radius-database-url-ENV:latest,JWT_SECRET=radius-jwt-secret-ENV:latest,BOOTSTRAP_TOKEN=radius-bootstrap-token-ENV:latest,SECRET_ENCRYPTION_KEY=radius-secret-key-ENV:latest,REDIS_URL=radius-redis-url-ENV:latest,OBSERVE_APP_KEY=radius-observe-app-key-ENV:latest,OBSERVE_APP_SECRET=radius-observe-app-secret-ENV:latest
           # The BullMQ consumer must keep its CPU between requests, so it
           # needs always-allocated CPU and at least one instance. It listens
