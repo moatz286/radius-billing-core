@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { dayParam } from '../../common/khartoum.js';
 import { pageSchema } from '../../common/pagination.js';
 
 export const createBatchSchema = z.object({
@@ -27,24 +28,39 @@ export const importBatchSchema = z.object({
 });
 export type ImportBatch = z.infer<typeof importBatchSchema>;
 
-export const listVouchersSchema = pageSchema.extend({
+/** Which day of a card `from` and `to` are about: when it was made, handed out, or first used. */
+export const VOUCHER_DATES = ['created', 'sold', 'used'] as const;
+
+const voucherFilters = z.object({
   tenantId: z.uuid().optional(),
   status: z.enum(['UNUSED', 'ACTIVE', 'EXPIRED', 'DEPLETED', 'DISABLED', 'REFUNDED']).optional(),
   batchId: z.uuid().optional(),
   planId: z.uuid().optional(),
   resellerId: z.uuid().optional(),
-  /** A ready-made view: `sold` (handed out), `expired` (expired or used up) or `deleted` (removed by an administrator). Without one, deleted cards are left out. */
-  view: z.enum(['sold', 'expired', 'deleted']).optional(),
+  /** A ready-made view: `used` (a customer has logged in with it, whatever its state now), `sold` (handed out), `expired` (expired or used up) or `deleted` (removed by an administrator). Without one, deleted cards are left out. */
+  view: z.enum(['used', 'sold', 'expired', 'deleted']).optional(),
   /** Matches the start of the code. */
   q: z.string().trim().min(1).max(20).toUpperCase().optional(),
+  dateBy: z.enum(VOUCHER_DATES).default('created'),
+  /** Khartoum calendar days, both included. Either may be left out. */
+  from: dayParam.optional(),
+  to: dayParam.optional(),
 });
+const daysInOrder = (v: { from?: string; to?: string }) => !v.from || !v.to || v.from <= v.to;
+const DAYS_IN_ORDER = { path: ['from'], message: 'from must not be after to' };
+
+export const listVouchersSchema = pageSchema.extend(voucherFilters.shape).refine(daysInOrder, DAYS_IN_ORDER);
 export type ListVouchers = z.infer<typeof listVouchersSchema>;
 
 export const codeSchema = z.string().trim().min(4).max(40).toUpperCase();
 
 /** The export takes the list's filters, but no paging: it sends every match. */
-export const exportVouchersSchema = listVouchersSchema.omit({ limit: true, cursor: true });
+export const exportVouchersSchema = voucherFilters.refine(daysInOrder, DAYS_IN_ORDER);
 export type ExportVouchers = z.infer<typeof exportVouchersSchema>;
+
+/** The counts take the list's filters except the state and the view, which are what they count. */
+export const voucherSummarySchema = voucherFilters.omit({ status: true, view: true }).refine(daysInOrder, DAYS_IN_ORDER);
+export type VoucherSummary = z.infer<typeof voucherSummarySchema>;
 
 /** Delete named cards, or every expired or used-up one (optionally only those that ended more than `olderThanDays` days ago). */
 export const deleteVouchersSchema = z

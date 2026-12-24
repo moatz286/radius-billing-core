@@ -158,14 +158,23 @@ A user has at most one open shift. Sales made while it is open link to it. All m
 
 ## Vouchers
 
-`GET /vouchers` (`status`, `planId`, `batchId`, `resellerId`, `q` = code prefix, `limit`, `cursor`) items now carry the
+`GET /vouchers` (`status`, `planId`, `batchId`, `resellerId`, `q` = code prefix, `view` = `used`, `sold`, `expired` or `deleted`,
+`dateBy` = `created` (default), `sold` or `used`, `from` and `to` = Khartoum days, both included, `limit`, `cursor`) items carry the
 names, so no second lookup is needed:
 ```json
 { "id": "…", "code": "ABCD2345", "status": "UNUSED", "planId": "…", "planCode": "WEEK", "planName": "Weekly",
   "batchId": "…", "resellerId": "…", "resellerName": "Kiosk One", "soldAt": null, "activatedAt": null,
-  "expiresAt": null, "createdAt": "…" }
+  "expiresAt": null, "createdAt": "…",
+  "traffic": { "sessions": 0, "seconds": 0, "inputOctets": 0, "outputOctets": 0, "leftOctets": 2147483648 } }
 ```
+`traffic` (list only) includes sessions still open; `inputOctets` is what the customer sent; `leftOctets` is null when the plan has no data limit.
 `resellerName` is `null` for stock with no reseller. The same fields are on `GET /vouchers/:code` and the disable/enable replies.
+
+`GET /vouchers/summary` (the list's filters except `status`, `view` and paging) answers `{ total, used, notUsed, sold, byStatus, earned }`; `used`
+counts every card a customer has logged in with, whatever its state now. Deleted cards are left out. `earned` is
+`{ total, recorded: { cards, amount }, unrecorded: { cards, amount } }`: `recorded` is what was really paid for cards sold through the platform (a
+reseller's card at what their wallet was charged); `unrecorded` is used cards with no sale on record (printed stock handed out by hand), at their plan's
+price today, so it is an estimate. Refunded cards earn nothing. `earned` is null for a reseller.
 
 `POST /vouchers/:code/reissue` (`vouchers.manage`) replaces a **sold card that was never used** with a new one: same plan, batch, reseller, sale time
 and added gigabytes. The old card stops working in the same transaction, no sale is recorded and nothing is charged. Answers the new card
@@ -174,7 +183,7 @@ refunded or deleted. A retried sale, a refund and the online payment page all fo
 
 `GET /vouchers/export` (tenant admin; 10 a minute per user): the same filters (no paging) → `text/csv; charset=utf-8`,
 `Content-Disposition: attachment; filename="vouchers-2026-11-27.csv"`. Starts with a UTF-8 byte order mark; header
-`Code,Status,Plan code,Plan,Reseller,Batch,Sold at,Activated at,Expires at,Created at`; dates `2026-11-27 14:05:09` in
+`Code,Status,Plan code,Plan,Reseller,Batch,Sold at,Activated at,Expires at,Created at,Sessions,Online seconds,Downloaded bytes,Uploaded bytes,Data left bytes`; dates `2026-11-27 14:05:09` in
 Khartoum time; text that a spreadsheet could run as a formula is prefixed with `'`. Fetch it with the bearer header
 and save the response body as a file (a plain link cannot send the header).
 
