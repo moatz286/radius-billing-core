@@ -8,11 +8,12 @@ import { AuditService } from '../audit/audit.service.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { PlansService } from '../plans/plans.service.js';
 import { CSV_BOM, csvRow } from '../../common/csv.js';
-import { formatKhartoum } from '../../common/khartoum.js';
-import type { AddCards, AddData, ListBatches, CreateBatch, DeleteVouchers, ImportBatch, ExportVouchers, ListVouchers } from './vouchers.schemas.js';
+import { formatKhartoum, khartoumDayEnd, khartoumDayStart } from '../../common/khartoum.js';
+import type { AddCards, AddData, ListBatches, CreateBatch, DeleteVouchers, ImportBatch, ExportVouchers, ListVouchers, VoucherSummary } from './vouchers.schemas.js';
 import { TenantLimitsService } from '../tenant-limits/tenant-limits.js';
 
 const EXPORT_PAGE = 1000;
+const DATE_COLUMN = { created: 'createdAt', sold: 'soldAt', used: 'activatedAt' } as const;
 
 export interface VoucherNames {
   plans: Map<string, { code: string; name: string }>;
@@ -146,10 +147,15 @@ export class VouchersService {
   }
 
   /** The filters the list and the export share. */
-  private filtersFor(user: AuthUser, q: ExportVouchers): Prisma.VoucherWhereInput {
+  private filtersFor(user: AuthUser, q: Partial<ExportVouchers>): Prisma.VoucherWhereInput {
     const where = this.visibleTo(user, q.tenantId);
+    const days: Prisma.VoucherWhereInput[] = [];
+    if (q.from) days.push({ [DATE_COLUMN[q.dateBy ?? 'created']]: { gte: khartoumDayStart(q.from) } });
+    if (q.to) days.push({ [DATE_COLUMN[q.dateBy ?? 'created']]: { lt: khartoumDayEnd(q.to) } });
+    if (days.length) where.AND = days;
     if (q.view === 'deleted') where.deletedAt = { not: null };
     else where.deletedAt = null;
+    if (q.view === 'used') where.activatedAt = { not: null };
     if (q.view === 'sold') where.soldAt = { not: null };
     if (q.view === 'expired') where.status = { in: ['EXPIRED', 'DEPLETED'] };
     if (q.status) where.status = q.status;
@@ -169,8 +175,93 @@ export class VouchersService {
       ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}),
     });
     const page = pageOf(rows, q.limit);
-    const names = await this.namesFor(page.items);
-    return { items: page.items.map((v) => presentVoucher(v, names)), nextCursor: page.nextCursor };
+    const [names, traffic] = await Promise.all([this.namesFor(page.items), this.trafficFor(page.items)]);
+    return { items: page.items.map((v) => ({ ...presentVoucher(v, names), traffic: traffic.get(v.username) ?? null })), nextCursor: page.nextCursor };
+  }
+
+  /**
+   * How many cards match, how many were ever used, how many are in each state, and what they earned the provider. Deleted cards are
+   * not counted. A card sold through the platform counts at what was really paid for it (a reseller's card at what their wallet was
+   * charged). Printed stock handed out by hand has no sale on record: once used it counts at its plan's price today, kept apart as
+   * `unrecorded`. Refunded cards earn nothing. A reseller gets the counts without the money.
+   */
+  async summary(user: AuthUser, q: VoucherSummary) {
+    const tenantId = tenantScope(user, q.tenantId);
+    const resellerId = resellerScope(user) ?? q.resellerId ?? null;
+    const col = Prisma.raw(`((v."${DATE_COLUMN[q.dateBy]}" AT TIME ZONE 'UTC') AT TIME ZONE 'Africa/Khartoum')::date`);
+    const rows = await this.db.$queryRaw<{ status: string; n: number; used: number; sold: number; recorded: number; recordedAmount: Prisma.Decimal; unrecorded: number; unrecordedAmount: Prisma.Decimal }[]>`
+      WITH batch_sale AS (
+        SELECT t."batchId", -t.amount / greatest((t.meta->>'quantity')::int, 1) AS unit
+        FROM "Transaction" t
+        WHERE t."tenantId" = ${tenantId}::uuid AND t.type = 'VOUCHER_SALE' AND t.status = 'SUCCEEDED' AND t."batchId" IS NOT NULL
+      ), online_sale AS (
+        SELECT coalesce(r.username, t.meta->>'voucherCode') AS username, t.amount AS unit
+        FROM "Transaction" t
+        LEFT JOIN "Voucher" old ON old.username = t.meta->>'voucherCode'
+        LEFT JOIN "Voucher" r ON r.id = old."replacedById"
+        WHERE t."tenantId" = ${tenantId}::uuid AND t.type = 'ONLINE_SALE' AND t.status = 'SUCCEEDED'
+      ), card AS (
+        SELECT v.status::text AS status, v."activatedAt" IS NOT NULL AS used, v."soldAt" IS NOT NULL AS sold, p.price,
+               CASE WHEN v."soldAt" IS NOT NULL THEN coalesce(b.unit, o.unit) END AS paid
+        FROM "Voucher" v
+        JOIN "Plan" p ON p.id = v."planId"
+        LEFT JOIN batch_sale b ON b."batchId" = v."batchId"
+        LEFT JOIN online_sale o ON o.username = v.username
+        WHERE v."tenantId" = ${tenantId}::uuid AND v."deletedAt" IS NULL
+          AND (${resellerId}::uuid IS NULL OR v."resellerId" = ${resellerId}::uuid)
+          AND (${q.batchId ?? null}::uuid IS NULL OR v."batchId" = ${q.batchId ?? null}::uuid)
+          AND (${q.planId ?? null}::uuid IS NULL OR v."planId" = ${q.planId ?? null}::uuid)
+          AND (${q.q ?? null}::text IS NULL OR starts_with(v.username, ${q.q ?? null}::text))
+          AND (${q.from ?? null}::date IS NULL OR ${col} >= ${q.from ?? null}::date)
+          AND (${q.to ?? null}::date IS NULL OR ${col} <= ${q.to ?? null}::date)
+      )
+      SELECT status, count(*)::int AS n, (count(*) FILTER (WHERE used))::int AS used, (count(*) FILTER (WHERE sold))::int AS sold,
+             (count(*) FILTER (WHERE paid IS NOT NULL AND status <> 'REFUNDED'))::int AS recorded,
+             coalesce(sum(paid) FILTER (WHERE status <> 'REFUNDED'), 0) AS "recordedAmount",
+             (count(*) FILTER (WHERE paid IS NULL AND used AND status <> 'REFUNDED'))::int AS unrecorded,
+             coalesce(sum(price) FILTER (WHERE paid IS NULL AND used AND status <> 'REFUNDED'), 0) AS "unrecordedAmount"
+      FROM card GROUP BY status`;
+    const count = (f: (r: (typeof rows)[number]) => number) => rows.reduce((n, r) => n + f(r), 0);
+    const amount = (f: (r: (typeof rows)[number]) => Prisma.Decimal) => rows.reduce((n, r) => n.plus(f(r)), new Prisma.Decimal(0));
+    const total = count((r) => r.n);
+    const used = count((r) => r.used);
+    const recorded = amount((r) => r.recordedAmount);
+    const unrecorded = amount((r) => r.unrecordedAmount);
+    return {
+      total,
+      used,
+      notUsed: total - used,
+      sold: count((r) => r.sold),
+      byStatus: Object.fromEntries(rows.map((r) => [r.status, r.n])),
+      earned:
+        user.role === 'RESELLER'
+          ? null
+          : {
+              total: recorded.plus(unrecorded).toFixed(2),
+              recorded: { cards: count((r) => r.recorded), amount: recorded.toFixed(2) },
+              unrecorded: { cards: count((r) => r.unrecorded), amount: unrecorded.toFixed(2) },
+            },
+    };
+  }
+
+  /** What each card has used so far, sessions still open included, and the data it has left (null when its plan has no limit). */
+  private async trafficFor(vouchers: Voucher[]) {
+    const codes = vouchers.map((v) => v.username);
+    if (codes.length === 0) return new Map<string, never>();
+    const rows = await this.db.$queryRaw<{ username: string; sessions: number; seconds: string; input: string; output: string; left: string | null }[]>`
+      SELECT v.username, a.sessions, a.seconds::text AS seconds, a.input::text AS input, a.output::text AS output,
+             greatest(p."dataMiB" * 1048576 - coalesce(u.closed_octets, 0) - a.live, 0)::text AS left
+      FROM "Voucher" v
+      JOIN "Plan" p ON p.id = v."planId"
+      LEFT JOIN voucher_usage u ON u.username = v.username
+      CROSS JOIN LATERAL (
+        SELECT count(*)::int AS sessions, coalesce(sum(r.acctsessiontime), 0) AS seconds,
+               coalesce(sum(r.acctinputoctets), 0) AS input, coalesce(sum(r.acctoutputoctets), 0) AS output,
+               coalesce(sum(coalesce(r.acctinputoctets, 0) + coalesce(r.acctoutputoctets, 0)) FILTER (WHERE r.acctstoptime IS NULL), 0) AS live
+        FROM radacct r WHERE r.username = v.username
+      ) a
+      WHERE v.username = ANY(${codes})`;
+    return new Map(rows.map((r) => [r.username, { sessions: r.sessions, seconds: Number(r.seconds), inputOctets: Number(r.input), outputOctets: Number(r.output), leftOctets: r.left === null ? null : Number(r.left) }]));
   }
 
   /**
@@ -179,7 +270,7 @@ export class VouchersService {
    */
   async *exportCsv(user: AuthUser, q: ExportVouchers): AsyncGenerator<string> {
     const where = this.filtersFor(user, q);
-    yield CSV_BOM + csvRow(['Code', 'Status', 'Plan code', 'Plan', 'Reseller', 'Batch', 'Sold at', 'Activated at', 'Expires at', 'Created at']);
+    yield CSV_BOM + csvRow(['Code', 'Status', 'Plan code', 'Plan', 'Reseller', 'Batch', 'Sold at', 'Activated at', 'Expires at', 'Created at', 'Sessions', 'Online seconds', 'Downloaded bytes', 'Uploaded bytes', 'Data left bytes']);
     let cursor: string | undefined;
     for (;;) {
       const rows = await this.db.voucher.findMany({
@@ -189,9 +280,11 @@ export class VouchersService {
         ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
       });
       if (rows.length === 0) return;
-      const names = await this.namesFor(rows);
+      const [names, traffic] = await Promise.all([this.namesFor(rows), this.trafficFor(rows)]);
       let out = '';
       for (const v of rows) {
+        // The router counts from its own side: input is what the customer sent, output is what they received.
+        const used = traffic.get(v.username);
         out += csvRow([
           v.username,
           v.status,
@@ -203,6 +296,11 @@ export class VouchersService {
           formatKhartoum(v.activatedAt),
           formatKhartoum(v.expiresAt),
           formatKhartoum(v.createdAt),
+          used?.sessions ?? 0,
+          used?.seconds ?? 0,
+          used?.outputOctets ?? 0,
+          used?.inputOctets ?? 0,
+          used?.leftOctets ?? '',
         ]);
       }
       yield out;

@@ -8,7 +8,7 @@ import type { Response } from 'express';
 import { AccessPolicy } from '../../common/access.policy.js';
 import type { AuthUser } from '../auth/auth-user.js';
 import { khartoumToday } from '../../common/khartoum.js';
-import { addCardsSchema, addDataSchema, listBatchesSchema, type AddCards, type AddData, type ListBatches, codeSchema, createBatchSchema, deleteVouchersSchema, exportVouchersSchema, importBatchSchema, listVouchersSchema, type CreateBatch, type DeleteVouchers, type ExportVouchers, type ImportBatch, type ListVouchers } from './vouchers.schemas.js';
+import { addCardsSchema, addDataSchema, listBatchesSchema, type AddCards, type AddData, type ListBatches, codeSchema, createBatchSchema, deleteVouchersSchema, exportVouchersSchema, importBatchSchema, listVouchersSchema, type CreateBatch, type DeleteVouchers, type ExportVouchers, type ImportBatch, type ListVouchers, type VoucherSummary, voucherSummarySchema } from './vouchers.schemas.js';
 import { VouchersService } from './vouchers.service.js';
 import { Staff } from '../../common/staff.decorator.js';
 
@@ -69,6 +69,13 @@ export class VouchersController {
   @Get('vouchers')
   list(@CurrentUser() user: AuthUser, @Query({ schema: listVouchersSchema }) query: ListVouchers) {
     return this.vouchers.list(user, query);
+  }
+
+  /** For the list's filters: how many cards, used, not used, sold and by state, and what they earned. */
+  @Can(AccessPolicy, 'seller')
+  @Get('vouchers/summary')
+  summary(@CurrentUser() user: AuthUser, @Query({ schema: voucherSummarySchema }) query: VoucherSummary) {
+    return this.vouchers.summary(user, query);
   }
 
   /** Every voucher matching the list's filters, as a spreadsheet-ready CSV (UTF-8 with a byte order mark, Khartoum time). */
