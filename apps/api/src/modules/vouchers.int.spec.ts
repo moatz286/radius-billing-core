@@ -83,12 +83,12 @@ describe.skipIf(!TEST_DB_URL)('voucher list names and CSV export', () => {
       expect(res.headers.get('cache-control')).toBe('private, no-store');
       expect([...res.data.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]); // the byte order mark
       const r = rows(res.text);
-      expect(r[0]).toEqual(['Code', 'Status', 'Plan code', 'Plan', 'Reseller', 'Batch', 'Sold at', 'Activated at', 'Expires at', 'Created at']);
+      expect(r[0]).toEqual(['Code', 'Status', 'Plan code', 'Plan', 'Reseller', 'Batch', 'Sold at', 'Activated at', 'Expires at', 'Created at', 'Sessions', 'Online seconds', 'Downloaded bytes', 'Uploaded bytes', 'Data left bytes']);
       expect(r).toHaveLength(1 + 4);
       const byCode = (a: string, b: string) => a.localeCompare(b);
       expect(r.slice(1).map((x) => x[0]!).sort(byCode)).toEqual([...b.body.codes].sort(byCode));
       expect(r[1]).toEqual(expect.arrayContaining(['UNUSED', 'WEEKLY', 'أسبوعي Weekly', b.body.id]));
-      expect(r.every((x) => x.length === 10)).toBe(true);
+      expect(r.every((x) => x.length === 15)).toBe(true);
     });
 
     it('takes the same filters as the list and finds the same vouchers', async () => {
